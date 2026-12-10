@@ -1,4 +1,4 @@
-"""Harness Lab P2 HTTP API Foundation package."""
+"""Harness Lab HTTP API Foundation & Conversation Management package."""
 
 from .app import app, create_app
 from .config import APISettings, load_api_settings
@@ -8,10 +8,18 @@ from .schemas import (
     AgentRunRequest,
     AgentRunResponse,
     ComponentStatus,
+    ConversationDetailResponse,
+    ConversationListResponse,
+    ConversationResponse,
+    CreateConversationRequest,
     ErrorDetail,
     ErrorResponse,
     HealthResponse,
+    MessageItem,
+    MessageListResponse,
     ReadinessResponse,
+    SendMessageRequest,
+    SendMessageResponse,
 )
 from .service import AgentAPIService
 
@@ -23,10 +31,18 @@ __all__ = [
     "AgentRunRequest",
     "AgentRunResponse",
     "ComponentStatus",
+    "ConversationDetailResponse",
+    "ConversationListResponse",
+    "ConversationResponse",
+    "CreateConversationRequest",
     "ErrorDetail",
     "ErrorResponse",
     "HealthResponse",
+    "MessageItem",
+    "MessageListResponse",
     "ReadinessResponse",
+    "SendMessageRequest",
+    "SendMessageResponse",
     "ServiceNotReadyError",
     "app",
     "create_app",

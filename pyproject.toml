@@ -8,10 +8,12 @@ authors = [
 ]
 requires-python = ">=3.11"
 dependencies = [
+    "alembic>=1.20.1",
     "deepagents>=0.7.48",
     "fastapi>=0.166.0",
     "langchain-openai>=1.8.8",
     "python-dotenv>=1.2.4",
+    "sqlalchemy>=2.1.10",
     "uvicorn>=0.56.0",
 ]
 

@@ -6,6 +6,11 @@ from typing import Any
 
 from fastapi import status
 
+from db import (
+    ContextLimitExceededError,
+    ConversationArchivedError,
+    ConversationNotFoundError,
+)
 from gateway import (
     BudgetExceededError,
     ClassificationError,
@@ -71,6 +76,51 @@ def map_exception_to_http(
                     code="service_unavailable",
                     category="availability",
                     message=redact_gateway_secrets(str(exc)),
+                ),
+            ),
+        )
+
+    if isinstance(exc, ConversationNotFoundError):
+        return (
+            status.HTTP_404_NOT_FOUND,
+            ErrorResponse(
+                request_id=request_id,
+                error=ErrorDetail(
+                    code="conversation_not_found",
+                    category="not_found",
+                    message=redact_gateway_secrets(str(exc)),
+                    details={"conversation_id": exc.conversation_id},
+                ),
+            ),
+        )
+
+    if isinstance(exc, ConversationArchivedError):
+        return (
+            status.HTTP_409_CONFLICT,
+            ErrorResponse(
+                request_id=request_id,
+                error=ErrorDetail(
+                    code="conversation_archived",
+                    category="conflict",
+                    message=redact_gateway_secrets(str(exc)),
+                    details={"conversation_id": exc.conversation_id},
+                ),
+            ),
+        )
+
+    if isinstance(exc, ContextLimitExceededError):
+        return (
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            ErrorResponse(
+                request_id=request_id,
+                error=ErrorDetail(
+                    code="context_limit_exceeded",
+                    category="context_limit",
+                    message=redact_gateway_secrets(str(exc)),
+                    details={
+                        "message_count": exc.message_count,
+                        "max_history_messages": exc.max_messages,
+                    },
                 ),
             ),
         )

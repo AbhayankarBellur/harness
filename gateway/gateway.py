@@ -5,7 +5,7 @@ from __future__ import annotations
 import sys
 import time
 import uuid
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -355,6 +355,7 @@ class ModelGateway:
         self,
         task: str,
         *,
+        history: Sequence[Mapping[str, str]] | None = None,
         model_key: str | None = None,
         strategy: RoutingStrategy | str = RoutingStrategy.DETERMINISTIC,
         requirements: TaskRequirements | None = None,
@@ -395,6 +396,7 @@ class ModelGateway:
             )
             agent_result = execute_task(
                 task,
+                history=history,
                 model=chat_model,
                 tools=tools,
                 system_prompt=system_prompt,

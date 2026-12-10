@@ -1,4 +1,4 @@
-"""Application service layer coordinating requests with the Model Gateway."""
+"""Application service layer coordinating requests with the Model Gateway and persistence."""
 
 from __future__ import annotations
 
@@ -7,26 +7,44 @@ import time
 from typing import Any
 
 from fastapi import status
+from sqlalchemy import Engine, text
 
+from db import (
+    ConversationDTO,
+    ConversationLockManager,
+    ConversationNotFoundError,
+    ConversationRepository,
+    MessageDTO,
+    create_db_engine,
+    create_session_factory,
+    run_migrations,
+)
 from gateway import (
     GenerationBudget,
     ModelGateway,
     ModelSpec,
     RoutingError,
-    RoutingStrategy,
     TaskRequirements,
     redact_gateway_secrets,
 )
 
 from .config import APISettings
-from .errors import APIRequestTimeoutError, ServiceNotReadyError
+from .errors import APIRequestTimeoutError, ServiceNotReadyError, map_exception_to_http
 from .schemas import (
     AgentExecutionMetadata,
     AgentRunRequest,
     AgentRunResponse,
     ComponentStatus,
+    ConversationDetailResponse,
+    ConversationListResponse,
+    ConversationResponse,
+    CreateConversationRequest,
     HealthResponse,
+    MessageItem,
+    MessageListResponse,
     ReadinessResponse,
+    SendMessageRequest,
+    SendMessageResponse,
 )
 
 
@@ -40,20 +58,63 @@ def _sanitize_value(value: Any) -> Any:
     return value
 
 
+def _to_conversation_response(dto: ConversationDTO) -> ConversationResponse:
+    return ConversationResponse(
+        id=dto.id,
+        title=dto.title,
+        status=dto.status,  # type: ignore[arg-type]
+        created_at=dto.created_at,
+        updated_at=dto.updated_at,
+        last_message_at=dto.last_message_at,
+        metadata=_sanitize_value(dto.metadata),
+    )
+
+
+def _to_conversation_detail(dto: ConversationDTO) -> ConversationDetailResponse:
+    return ConversationDetailResponse(
+        id=dto.id,
+        title=dto.title,
+        status=dto.status,  # type: ignore[arg-type]
+        created_at=dto.created_at,
+        updated_at=dto.updated_at,
+        last_message_at=dto.last_message_at,
+        metadata=_sanitize_value(dto.metadata),
+        message_count=dto.message_count,
+        completed_message_count=dto.completed_message_count,
+    )
+
+
+def _to_message_item(dto: MessageDTO) -> MessageItem:
+    return MessageItem(
+        id=dto.id,
+        conversation_id=dto.conversation_id,
+        role=dto.role,  # type: ignore[arg-type]
+        content=dto.content,
+        status=dto.status,  # type: ignore[arg-type]
+        sequence_number=dto.sequence_number,
+        created_at=dto.created_at,
+        metadata=_sanitize_value(dto.metadata),
+    )
+
+
 class AgentAPIService:
-    """Thin service facade separating FastAPI HTTP transport from Model Gateway logic."""
+    """Thin service facade separating FastAPI HTTP transport from gateway and persistence."""
 
     def __init__(
         self,
         settings: APISettings,
         gateway: ModelGateway | None = None,
+        repository: ConversationRepository | None = None,
     ) -> None:
         self.settings = settings
         self.gateway: ModelGateway | None = gateway
+        self.repository: ConversationRepository | None = repository
+        self._owned_engine: Engine | None = None
+        self.lock_manager = ConversationLockManager()
         self.initialized: bool = False
 
     def startup(self) -> None:
-        """Initialize the Model Gateway if not already injected."""
+        """Initialize the Model Gateway and database repository."""
         if self.gateway is None:
             budget = (
                 GenerationBudget(max_calls=self.settings.gateway_max_calls)
@@ -65,14 +126,25 @@ class AgentAPIService:
                 allow_hybrid_deterministic_fallback=self.settings.allow_hybrid_fallback,
                 dotenv_path=self.settings.dotenv_path,
             )
+
+        if self.repository is None:
+            if self.settings.db_auto_migrate:
+                run_migrations(self.settings.database_url)
+            engine = create_db_engine(self.settings.database_url)
+            self._owned_engine = engine
+            self.repository = ConversationRepository(create_session_factory(engine))
+
         self.initialized = True
 
     def shutdown(self) -> None:
-        """Mark service uninitialized on application shutdown."""
+        """Dispose owned database connections on application shutdown."""
         self.initialized = False
+        if self._owned_engine is not None:
+            self._owned_engine.dispose()
+            self._owned_engine = None
 
     def get_health(self) -> HealthResponse:
-        """Return application liveness independent of provider availability."""
+        """Return application liveness independent of provider or DB availability."""
         return HealthResponse(
             status="ok",
             app_name=self.settings.app_name,
@@ -80,20 +152,46 @@ class AgentAPIService:
             environment=self.settings.environment,
         )
 
+    def _check_database_component(self) -> ComponentStatus:
+        if self.repository is None:
+            return ComponentStatus(
+                status="unhealthy",
+                details={"reason": "ConversationRepository is not initialized."},
+            )
+        try:
+            with self.repository.session_factory() as session:
+                session.execute(text("SELECT 1"))
+                dialect = session.bind.dialect.name if session.bind else "unknown"
+            return ComponentStatus(
+                status="healthy",
+                details={"backend": dialect},
+            )
+        except Exception as exc:
+            return ComponentStatus(
+                status="unhealthy",
+                details={"error": redact_gateway_secrets(f"{type(exc).__name__}: {exc}")},
+            )
+
     async def get_readiness(self, *, request_id: str) -> tuple[int, ReadinessResponse]:
-        """Check API, gateway, and provider availability without model generation."""
+        """Check API, database, gateway, and provider availability without model generation."""
         components: dict[str, ComponentStatus] = {
             "api": ComponentStatus(
                 status="healthy" if self.initialized else "unhealthy",
                 details={"environment": self.settings.environment},
-            )
+            ),
+            "database": self._check_database_component(),
         }
 
-        if not self.initialized or self.gateway is None:
-            components["gateway"] = ComponentStatus(
-                status="unhealthy",
-                details={"reason": "ModelGateway is not initialized."},
-            )
+        if (
+            not self.initialized
+            or self.gateway is None
+            or components["database"].status != "healthy"
+        ):
+            if self.gateway is None:
+                components["gateway"] = ComponentStatus(
+                    status="unhealthy",
+                    details={"reason": "ModelGateway is not initialized."},
+                )
             return (
                 status.HTTP_503_SERVICE_UNAVAILABLE,
                 ReadinessResponse(
@@ -173,50 +271,52 @@ class AgentAPIService:
     def _resolve_model_preference(
         self,
         gateway: ModelGateway,
-        request: AgentRunRequest,
+        *,
+        model: str | None,
+        provider: str | None,
+        requires_tools: bool | None,
     ) -> str | None:
-        if request.model is None:
+        if model is None:
             return None
 
-        candidate = request.model
         all_specs = gateway.registry.list_models()
         matched: ModelSpec | None = None
 
         for spec in all_specs:
-            if spec.model_key == candidate:
+            if spec.model_key == model:
                 matched = spec
                 break
 
         if matched is None:
             for spec in all_specs:
-                if spec.model_id == candidate and (
-                    request.provider is None or spec.provider == request.provider
+                if spec.model_id == model and (
+                    provider is None or spec.provider == provider
                 ):
                     matched = spec
                     break
 
         if matched is None:
             raise RoutingError(
-                f"Requested model {candidate!r} is not registered"
-                + (f" for provider {request.provider!r}." if request.provider else "."),
+                f"Requested model {model!r} is not registered"
+                + (f" for provider {provider!r}." if provider else "."),
                 rejected_models={
-                    spec.model_key: [f"does not match requested model={candidate!r}"]
+                    spec.model_key: [f"does not match requested model={model!r}"]
                     for spec in all_specs
                 },
             )
 
-        if request.provider is not None and matched.provider != request.provider:
+        if provider is not None and matched.provider != provider:
             raise RoutingError(
-                f"Requested model {candidate!r} belongs to provider {matched.provider!r}, "
-                f"not {request.provider!r}.",
+                f"Requested model {model!r} belongs to provider {matched.provider!r}, "
+                f"not {provider!r}.",
                 rejected_models={
                     matched.model_key: [
-                        f"provider={matched.provider!r} != requested provider={request.provider!r}"
+                        f"provider={matched.provider!r} != requested provider={provider!r}"
                     ]
                 },
             )
 
-        if request.requires_tools and not matched.supports_tools:
+        if requires_tools and not matched.supports_tools:
             raise RoutingError(
                 f"Requested model {matched.model_key!r} does not support tool calling.",
                 rejected_models={
@@ -226,18 +326,50 @@ class AgentAPIService:
 
         return matched.model_key
 
+    def _build_execution_metadata(
+        self,
+        gw_result: Any,
+        request_metadata: dict[str, Any],
+    ) -> AgentExecutionMetadata:
+        agent_meta = gw_result.agent_result.metadata
+        record = gw_result.record
+        return AgentExecutionMetadata(
+            model_invocation_count=int(
+                agent_meta.get("model_invocation_count", record.generation_calls)
+            ),
+            tool_invocation_count=int(
+                agent_meta.get("tool_invocation_count", len(record.tool_calls))
+            ),
+            tool_invoked=record.tool_invoked,
+            invoked_tool_names=list(record.invoked_tool_names),
+            tool_calls=_sanitize_value(record.tool_calls),
+            tool_results=_sanitize_value(record.tool_results),
+            token_usage=dict(record.token_usage),
+            routing_rationale=[
+                redact_gateway_secrets(line) for line in gw_result.decision.rationale
+            ],
+            rejected_models=_sanitize_value(gw_result.decision.rejected_models),
+            fallback_used=gw_result.decision.fallback_used,
+            request_metadata=_sanitize_value(request_metadata),
+        )
+
     async def run_agent(
         self,
         request: AgentRunRequest,
         *,
         request_id: str,
     ) -> AgentRunResponse:
-        """Execute an agent task through the Model Gateway with bounded timeout."""
+        """Execute a single-turn agent task through the Model Gateway with bounded timeout."""
         if not self.initialized or self.gateway is None:
             raise ServiceNotReadyError("API service or ModelGateway is not initialized.")
 
         gateway = self.gateway
-        resolved_model_key = self._resolve_model_preference(gateway, request)
+        resolved_model_key = self._resolve_model_preference(
+            gateway,
+            model=request.model,
+            provider=request.provider,
+            requires_tools=request.requires_tools,
+        )
         requirements = TaskRequirements(
             requires_tools=bool(request.requires_tools),
             allowed_providers=(
@@ -268,32 +400,202 @@ class AgentAPIService:
             raise APIRequestTimeoutError(timeout_s) from exc
 
         elapsed_ms = round((time.perf_counter() - started) * 1000.0, 2)
-        agent_meta = gw_result.agent_result.metadata
-        record = gw_result.record
-
-        exec_meta = AgentExecutionMetadata(
-            model_invocation_count=int(agent_meta.get("model_invocation_count", record.generation_calls)),
-            tool_invocation_count=int(agent_meta.get("tool_invocation_count", len(record.tool_calls))),
-            tool_invoked=record.tool_invoked,
-            invoked_tool_names=list(record.invoked_tool_names),
-            tool_calls=_sanitize_value(record.tool_calls),
-            tool_results=_sanitize_value(record.tool_results),
-            token_usage=dict(record.token_usage),
-            routing_rationale=[
-                redact_gateway_secrets(line) for line in gw_result.decision.rationale
-            ],
-            rejected_models=_sanitize_value(gw_result.decision.rejected_models),
-            fallback_used=gw_result.decision.fallback_used,
-            request_metadata=_sanitize_value(request.metadata),
-        )
+        exec_meta = self._build_execution_metadata(gw_result, request.metadata)
 
         return AgentRunResponse(
             request_id=request_id,
             status="completed",
             output=redact_gateway_secrets(gw_result.agent_result.response),
-            selected_provider=record.provider,
-            selected_model=record.model_id,
+            selected_provider=gw_result.record.provider,
+            selected_model=gw_result.record.model_id,
             routing_strategy=gw_result.decision.strategy.value,
             execution_duration_ms=elapsed_ms,
+            metadata=exec_meta,
+        )
+
+    # -----------------------------------------------------------------------
+    # P3 Conversation Management operations
+    # -----------------------------------------------------------------------
+
+    def _require_repository(self) -> ConversationRepository:
+        if not self.initialized or self.repository is None:
+            raise ServiceNotReadyError(
+                "API service or ConversationRepository is not initialized."
+            )
+        return self.repository
+
+    async def create_conversation(
+        self, request: CreateConversationRequest
+    ) -> ConversationResponse:
+        repo = self._require_repository()
+        dto = await asyncio.to_thread(
+            repo.create_conversation,
+            title=request.title,
+            metadata=request.metadata,
+        )
+        return _to_conversation_response(dto)
+
+    async def list_conversations(
+        self,
+        *,
+        limit: int | None = None,
+        offset: int = 0,
+        status_filter: str | None = None,
+    ) -> ConversationListResponse:
+        repo = self._require_repository()
+        resolved_limit = (
+            limit if limit is not None else self.settings.default_conversation_page_limit
+        )
+        items, total = await asyncio.to_thread(
+            repo.list_conversations,
+            limit=resolved_limit,
+            offset=offset,
+            status=status_filter,
+        )
+        return ConversationListResponse(
+            items=[_to_conversation_detail(item) for item in items],
+            total=total,
+            limit=resolved_limit,
+            offset=offset,
+        )
+
+    async def get_conversation(
+        self, conversation_id: str
+    ) -> ConversationDetailResponse:
+        repo = self._require_repository()
+        dto = await asyncio.to_thread(repo.get_conversation, conversation_id)
+        if dto is None:
+            raise ConversationNotFoundError(conversation_id)
+        return _to_conversation_detail(dto)
+
+    async def list_messages(
+        self,
+        conversation_id: str,
+        *,
+        limit: int | None = None,
+        offset: int = 0,
+    ) -> MessageListResponse:
+        repo = self._require_repository()
+        resolved_limit = (
+            limit if limit is not None else self.settings.default_message_page_limit
+        )
+        items, total = await asyncio.to_thread(
+            repo.list_messages,
+            conversation_id,
+            limit=resolved_limit,
+            offset=offset,
+        )
+        return MessageListResponse(
+            conversation_id=conversation_id,
+            items=[_to_message_item(item) for item in items],
+            total=total,
+            limit=resolved_limit,
+            offset=offset,
+        )
+
+    async def send_message(
+        self,
+        conversation_id: str,
+        request: SendMessageRequest,
+        *,
+        request_id: str,
+    ) -> SendMessageResponse:
+        """Execute a multi-turn conversation request with persistent history."""
+        if not self.initialized or self.gateway is None or self.repository is None:
+            raise ServiceNotReadyError(
+                "API service, ModelGateway, or repository is not initialized."
+            )
+
+        gateway = self.gateway
+        repo = self.repository
+        resolved_model_key = self._resolve_model_preference(
+            gateway,
+            model=request.model,
+            provider=request.provider,
+            requires_tools=request.requires_tools,
+        )
+        requirements = TaskRequirements(
+            requires_tools=bool(request.requires_tools),
+            allowed_providers=(
+                frozenset({request.provider}) if request.provider is not None else None
+            ),
+            preferred_provider=request.provider,
+        )
+
+        timeout_s = self.settings.request_timeout_seconds
+        started = time.perf_counter()
+
+        def _execute_turn() -> tuple[MessageDTO, MessageDTO, Any, int]:
+            with self.lock_manager.acquire(conversation_id):
+                user_msg, prior_history = repo.begin_user_turn(
+                    conversation_id,
+                    content=request.content,
+                    metadata=request.metadata,
+                    max_history_messages=self.settings.max_history_messages,
+                )
+                history_payload = [
+                    {"role": item.role, "content": item.content}
+                    for item in prior_history
+                ]
+                try:
+                    gw_result = gateway.run_agent(
+                        request.content,
+                        history=history_payload,
+                        model_key=resolved_model_key,
+                        strategy=request.strategy,
+                        requirements=requirements,
+                        timeout=timeout_s,
+                        max_tokens=request.max_output_tokens,
+                    )
+                except Exception as exc:
+                    _, err_payload = map_exception_to_http(exc, request_id=request_id)
+                    repo.fail_user_turn(
+                        conversation_id,
+                        user_message_id=user_msg.id,
+                        error_code=err_payload.error.code,
+                        error_category=err_payload.error.category,
+                        error_message=err_payload.error.message,
+                    )
+                    raise
+
+                assistant_meta = {
+                    "request_id": request_id,
+                    "provider": gw_result.record.provider,
+                    "model": gw_result.record.model_id,
+                    "routing_strategy": gw_result.decision.strategy.value,
+                    "tool_invoked": gw_result.record.tool_invoked,
+                    "invoked_tool_names": list(gw_result.record.invoked_tool_names),
+                }
+                completed_user, assistant_msg = repo.complete_user_turn(
+                    conversation_id,
+                    user_message_id=user_msg.id,
+                    assistant_content=gw_result.agent_result.response,
+                    assistant_metadata=assistant_meta,
+                )
+                return completed_user, assistant_msg, gw_result, len(history_payload)
+
+        try:
+            completed_user, assistant_msg, gw_result, history_used = await asyncio.wait_for(
+                asyncio.to_thread(_execute_turn),
+                timeout=timeout_s,
+            )
+        except TimeoutError as exc:
+            raise APIRequestTimeoutError(timeout_s) from exc
+
+        elapsed_ms = round((time.perf_counter() - started) * 1000.0, 2)
+        exec_meta = self._build_execution_metadata(gw_result, request.metadata)
+
+        return SendMessageResponse(
+            request_id=request_id,
+            conversation_id=conversation_id,
+            status="completed",
+            output=redact_gateway_secrets(gw_result.agent_result.response),
+            user_message=_to_message_item(completed_user),
+            assistant_message=_to_message_item(assistant_msg),
+            selected_provider=gw_result.record.provider,
+            selected_model=gw_result.record.model_id,
+            routing_strategy=gw_result.decision.strategy.value,
+            execution_duration_ms=elapsed_ms,
+            history_messages_used=history_used,
             metadata=exec_meta,
         )

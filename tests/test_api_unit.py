@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import time
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -230,9 +231,16 @@ def test_load_api_settings_defaults_and_validation() -> None:
         load_api_settings(env={"HARNESS_API_LOG_LEVEL": "VERBOSE"})
 
 
-def test_app_lifespan_liveness_and_openapi() -> None:
+def _test_settings(tmp_path: Path, **overrides: Any) -> APISettings:
+    return APISettings(
+        database_url=f"sqlite:///{(tmp_path / 'api_test.db').as_posix()}",
+        **overrides,
+    )
+
+
+def test_app_lifespan_liveness_and_openapi(tmp_path: Path) -> None:
     gw = _build_mock_gateway()
-    app = create_app(settings=APISettings(), gateway=gw)
+    app = create_app(settings=_test_settings(tmp_path), gateway=gw)
     assert app.state.service.initialized is False
 
     with TestClient(app) as client:
@@ -243,7 +251,7 @@ def test_app_lifespan_liveness_and_openapi() -> None:
         assert res.json() == {
             "status": "ok",
             "app_name": "Harness Lab API",
-            "version": "0.2.0",
+            "version": "0.3.0",
             "environment": "development",
         }
 
@@ -263,22 +271,23 @@ def test_app_lifespan_liveness_and_openapi() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_readiness_all_healthy_degraded_and_all_unhealthy() -> None:
+def test_readiness_all_healthy_degraded_and_all_unhealthy(tmp_path: Path) -> None:
     # All healthy -> 200 ready
-    app_ok = create_app(settings=APISettings(), gateway=_build_mock_gateway())
+    app_ok = create_app(settings=_test_settings(tmp_path), gateway=_build_mock_gateway())
     with TestClient(app_ok) as client:
         r = client.get("/health/ready")
         assert r.status_code == 200
         body = r.json()
         assert body["status"] == "ready"
         assert body["components"]["api"]["status"] == "healthy"
+        assert body["components"]["database"]["status"] == "healthy"
         assert body["components"]["gateway"]["status"] == "healthy"
         assert body["components"]["provider:local_vllm"]["status"] == "healthy"
         assert body["components"]["provider:openrouter"]["status"] == "healthy"
 
     # One provider down -> 200 degraded
     app_deg = create_app(
-        settings=APISettings(),
+        settings=_test_settings(tmp_path),
         gateway=_build_mock_gateway(openrouter_reachable=False),
     )
     with TestClient(app_deg) as client:
@@ -291,7 +300,7 @@ def test_readiness_all_healthy_degraded_and_all_unhealthy() -> None:
 
     # All providers down -> 503 not_ready (API and gateway remain healthy!)
     app_down = create_app(
-        settings=APISettings(),
+        settings=_test_settings(tmp_path),
         gateway=_build_mock_gateway(local_reachable=False, openrouter_reachable=False),
     )
     with TestClient(app_down) as client:
@@ -309,8 +318,8 @@ def test_readiness_all_healthy_degraded_and_all_unhealthy() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_agent_run_deterministic_and_request_id_propagation() -> None:
-    app = create_app(settings=APISettings(), gateway=_build_mock_gateway())
+def test_agent_run_deterministic_and_request_id_propagation(tmp_path: Path) -> None:
+    app = create_app(settings=_test_settings(tmp_path), gateway=_build_mock_gateway())
     with TestClient(app) as client:
         res = client.post(
             "/v1/agent/run",
@@ -343,7 +352,9 @@ def test_agent_run_deterministic_and_request_id_propagation() -> None:
     assert "trace" not in data
 
 
-def test_agent_run_semantic_and_hybrid_strategies_and_provider_preference() -> None:
+def test_agent_run_semantic_and_hybrid_strategies_and_provider_preference(
+    tmp_path: Path,
+) -> None:
     cls_payload = json.dumps(
         {
             "task_category": "reasoning",
@@ -360,7 +371,7 @@ def test_agent_run_semantic_and_hybrid_strategies_and_provider_preference() -> N
         responses=[AIMessage(content=cls_payload), AIMessage(content=cls_payload)]
     )
     gw = _build_mock_gateway(classifier_model=classifier)
-    app = create_app(settings=APISettings(), gateway=gw)
+    app = create_app(settings=_test_settings(tmp_path), gateway=gw)
 
     with TestClient(app) as client:
         # Semantic selects openrouter/gpt-4.1-nano and preserves SemanticRouter rationale
@@ -410,8 +421,8 @@ def test_agent_run_semantic_and_hybrid_strategies_and_provider_preference() -> N
         {"input": "hi", "unexpected_field": True},
     ],
 )
-def test_invalid_payloads_return_422(payload: dict[str, Any]) -> None:
-    app = create_app(settings=APISettings(), gateway=_build_mock_gateway())
+def test_invalid_payloads_return_422(tmp_path: Path, payload: dict[str, Any]) -> None:
+    app = create_app(settings=_test_settings(tmp_path), gateway=_build_mock_gateway())
     with TestClient(app) as client:
         res = client.post("/v1/agent/run", json=payload)
     assert res.status_code == 422
@@ -420,13 +431,15 @@ def test_invalid_payloads_return_422(payload: dict[str, Any]) -> None:
     assert body["request_id"].startswith("req-")
 
 
-def test_error_mapping_and_secret_redaction(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_error_mapping_and_secret_redaction(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     secret = "sk-or-secret-api-must-not-leak"
     monkeypatch.setenv("OPENROUTER_API_KEY", secret)
     req = httpx.Request("POST", "https://openrouter.ai/api/v1/chat/completions")
 
     # 503 unknown model / no eligible model
-    app_route = create_app(settings=APISettings(), gateway=_build_mock_gateway())
+    app_route = create_app(settings=_test_settings(tmp_path), gateway=_build_mock_gateway())
     with TestClient(app_route) as client:
         r_503 = client.post(
             "/v1/agent/run",
@@ -442,7 +455,7 @@ def test_error_mapping_and_secret_redaction(monkeypatch: pytest.MonkeyPatch) -> 
         body=None,
     )
     gw_auth = _build_mock_gateway(local_model=ScriptedChatModel(raised_error=auth_err))
-    with TestClient(create_app(settings=APISettings(), gateway=gw_auth)) as client:
+    with TestClient(create_app(settings=_test_settings(tmp_path), gateway=gw_auth)) as client:
         r_auth = client.post(
             "/v1/agent/run",
             json={"input": "hello", "provider": "local_vllm"},
@@ -455,7 +468,7 @@ def test_error_mapping_and_secret_redaction(monkeypatch: pytest.MonkeyPatch) -> 
     # 504 provider timeout
     timeout_err = openai.APITimeoutError(request=req)
     gw_timeout = _build_mock_gateway(local_model=ScriptedChatModel(raised_error=timeout_err))
-    with TestClient(create_app(settings=APISettings(), gateway=gw_timeout)) as client:
+    with TestClient(create_app(settings=_test_settings(tmp_path), gateway=gw_timeout)) as client:
         r_to = client.post(
             "/v1/agent/run",
             json={"input": "hello", "provider": "local_vllm"},
@@ -466,7 +479,7 @@ def test_error_mapping_and_secret_redaction(monkeypatch: pytest.MonkeyPatch) -> 
     # 502 semantic classification error
     bad_cls = ScriptedChatModel(responses=[AIMessage(content="not-json")])
     gw_cls = _build_mock_gateway(classifier_model=bad_cls)
-    with TestClient(create_app(settings=APISettings(), gateway=gw_cls)) as client:
+    with TestClient(create_app(settings=_test_settings(tmp_path), gateway=gw_cls)) as client:
         r_cls = client.post(
             "/v1/agent/run",
             json={"input": "hello", "strategy": "hybrid"},
@@ -481,7 +494,7 @@ def test_error_mapping_and_secret_redaction(monkeypatch: pytest.MonkeyPatch) -> 
         def run_agent(self, *args: Any, **kwargs: Any) -> Any:
             raise AssertionError(f"Internal state leaked {secret}")
 
-    app_500 = create_app(settings=APISettings(), gateway=BrokenGateway())  # type: ignore[arg-type]
+    app_500 = create_app(settings=_test_settings(tmp_path), gateway=BrokenGateway())  # type: ignore[arg-type]
     with TestClient(app_500, raise_server_exceptions=False) as client:
         r_500 = client.post("/v1/agent/run", json={"input": "hello"})
         assert r_500.status_code == 500
@@ -490,13 +503,13 @@ def test_error_mapping_and_secret_redaction(monkeypatch: pytest.MonkeyPatch) -> 
         assert "AssertionError" not in r_500.text
 
 
-def test_api_level_request_timeout_returns_504() -> None:
+def test_api_level_request_timeout_returns_504(tmp_path: Path) -> None:
     slow_model = ScriptedChatModel(
         delay_seconds=0.4,
         responses=[AIMessage(content="too late")],
     )
     gw = _build_mock_gateway(local_model=slow_model)
-    settings = APISettings(request_timeout_seconds=0.1)
+    settings = _test_settings(tmp_path, request_timeout_seconds=0.1)
     with TestClient(create_app(settings=settings, gateway=gw)) as client:
         res = client.post(
             "/v1/agent/run",
@@ -506,7 +519,9 @@ def test_api_level_request_timeout_returns_504() -> None:
     assert res.json()["error"]["code"] == "request_timeout"
 
 
-def test_sync_gateway_execution_does_not_block_event_loop_and_forwards_timeouts() -> None:
+def test_sync_gateway_execution_does_not_block_event_loop_and_forwards_timeouts(
+    tmp_path: Path,
+) -> None:
     import asyncio
     import httpx as real_httpx
 
@@ -516,7 +531,7 @@ def test_sync_gateway_execution_does_not_block_event_loop_and_forwards_timeouts(
         responses=[AIMessage(content="Completed after worker delay.")],
     )
     gw = _build_mock_gateway(local_model=slow_local, max_calls=5)
-    settings = APISettings(request_timeout_seconds=12.5)
+    settings = _test_settings(tmp_path, request_timeout_seconds=12.5)
     app = create_app(settings=settings, gateway=gw)
 
     async def _run_concurrent() -> tuple[real_httpx.Response, real_httpx.Response, float]:

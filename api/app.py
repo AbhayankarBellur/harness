@@ -15,6 +15,12 @@ from fastapi import FastAPI, Request, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
+from db import (
+    ContextLimitExceededError,
+    ConversationArchivedError,
+    ConversationNotFoundError,
+    ConversationRepository,
+)
 from gateway import GatewayError, ModelGateway, redact_gateway_secrets
 
 from .config import APISettings, load_api_settings
@@ -49,12 +55,17 @@ def create_app(
     *,
     settings: APISettings | None = None,
     gateway: ModelGateway | None = None,
+    repository: ConversationRepository | None = None,
 ) -> FastAPI:
     """Create and configure the Harness Lab FastAPI application."""
     resolved_settings = settings or load_api_settings(dotenv_path=REPO_ROOT / ".env")
     _configure_logging(resolved_settings.log_level)
 
-    service = AgentAPIService(resolved_settings, gateway=gateway)
+    service = AgentAPIService(
+        resolved_settings,
+        gateway=gateway,
+        repository=repository,
+    )
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -164,6 +175,9 @@ def create_app(
         )
 
     for exc_cls in (
+        ConversationNotFoundError,
+        ConversationArchivedError,
+        ContextLimitExceededError,
         GatewayError,
         APIRequestTimeoutError,
         ServiceNotReadyError,

@@ -9,14 +9,20 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
+from db import DEFAULT_DATABASE_URL
+
 DEFAULT_APP_NAME = "Harness Lab API"
-DEFAULT_API_VERSION = "0.2.0"
+DEFAULT_API_VERSION = "0.3.0"
 DEFAULT_ENVIRONMENT = "development"
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8080
 DEFAULT_LOG_LEVEL = "INFO"
 DEFAULT_REQUEST_TIMEOUT_SECONDS = 30.0
 DEFAULT_READINESS_TIMEOUT_SECONDS = 3.0
+DEFAULT_MAX_HISTORY_MESSAGES = 50
+DEFAULT_CONVERSATION_PAGE_LIMIT = 20
+DEFAULT_MESSAGE_PAGE_LIMIT = 50
+DEFAULT_MAX_PAGE_LIMIT = 200
 
 _VALID_LOG_LEVELS = frozenset({"CRITICAL", "ERROR", "WARNING", "INFO", "DEBUG"})
 
@@ -35,6 +41,12 @@ class APISettings:
     readiness_probe_timeout_seconds: float = DEFAULT_READINESS_TIMEOUT_SECONDS
     gateway_max_calls: int | None = None
     allow_hybrid_fallback: bool = False
+    database_url: str = DEFAULT_DATABASE_URL
+    db_auto_migrate: bool = True
+    max_history_messages: int = DEFAULT_MAX_HISTORY_MESSAGES
+    default_conversation_page_limit: int = DEFAULT_CONVERSATION_PAGE_LIMIT
+    default_message_page_limit: int = DEFAULT_MESSAGE_PAGE_LIMIT
+    max_page_limit: int = DEFAULT_MAX_PAGE_LIMIT
     dotenv_path: Path | None = None
 
 
@@ -72,7 +84,7 @@ def load_api_settings(
     *,
     dotenv_path: str | Path | None = None,
 ) -> APISettings:
-    """Load API and gateway integration settings from environment variables."""
+    """Load API, gateway, and database settings from environment variables."""
     resolved_dotenv = Path(dotenv_path) if dotenv_path is not None else None
     if env is None:
         load_dotenv(dotenv_path=resolved_dotenv, override=False)
@@ -120,6 +132,57 @@ def load_api_settings(
         else False
     )
 
+    database_url = env.get("HARNESS_DATABASE_URL", "").strip() or DEFAULT_DATABASE_URL
+    raw_auto_migrate = env.get("HARNESS_DB_AUTO_MIGRATE", "").strip()
+    db_auto_migrate = (
+        _parse_bool(raw_auto_migrate, "HARNESS_DB_AUTO_MIGRATE")
+        if raw_auto_migrate
+        else True
+    )
+
+    raw_max_hist = env.get("HARNESS_CONVERSATION_MAX_HISTORY_MESSAGES", "").strip()
+    max_history_messages = (
+        _parse_int(
+            raw_max_hist,
+            "HARNESS_CONVERSATION_MAX_HISTORY_MESSAGES",
+            minimum=1,
+            maximum=10_000,
+        )
+        if raw_max_hist
+        else DEFAULT_MAX_HISTORY_MESSAGES
+    )
+
+    raw_max_page = env.get("HARNESS_API_MAX_PAGE_LIMIT", "").strip()
+    max_page_limit = (
+        _parse_int(raw_max_page, "HARNESS_API_MAX_PAGE_LIMIT", minimum=1, maximum=1000)
+        if raw_max_page
+        else DEFAULT_MAX_PAGE_LIMIT
+    )
+
+    raw_conv_limit = env.get("HARNESS_CONVERSATION_PAGE_LIMIT", "").strip()
+    default_conv_limit = (
+        _parse_int(
+            raw_conv_limit,
+            "HARNESS_CONVERSATION_PAGE_LIMIT",
+            minimum=1,
+            maximum=max_page_limit,
+        )
+        if raw_conv_limit
+        else min(DEFAULT_CONVERSATION_PAGE_LIMIT, max_page_limit)
+    )
+
+    raw_msg_limit = env.get("HARNESS_MESSAGE_PAGE_LIMIT", "").strip()
+    default_msg_limit = (
+        _parse_int(
+            raw_msg_limit,
+            "HARNESS_MESSAGE_PAGE_LIMIT",
+            minimum=1,
+            maximum=max_page_limit,
+        )
+        if raw_msg_limit
+        else min(DEFAULT_MESSAGE_PAGE_LIMIT, max_page_limit)
+    )
+
     return APISettings(
         app_name=app_name,
         api_version=api_version,
@@ -131,5 +194,11 @@ def load_api_settings(
         readiness_probe_timeout_seconds=readiness_timeout,
         gateway_max_calls=gateway_max_calls,
         allow_hybrid_fallback=allow_hybrid_fallback,
+        database_url=database_url,
+        db_auto_migrate=db_auto_migrate,
+        max_history_messages=max_history_messages,
+        default_conversation_page_limit=default_conv_limit,
+        default_message_page_limit=default_msg_limit,
+        max_page_limit=max_page_limit,
         dotenv_path=resolved_dotenv,
     )
