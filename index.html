@@ -1,0 +1,478 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#fffef9">
+<meta name="description" content="Median One — Harness Lab P0 to P4 engineering milestone (25%): Deep Agents runtime, lifecycle tracing, Model Gateway, FastAPI foundation, persistent conversations, and model-aware context management.">
+<title>Median One — Harness Lab (P0–P4)</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Architects+Daughter&family=Kalam:wght@300;400;700&family=DM+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+:root{--paper:#fffef9;--ink:#252522;--muted:#65635c;--line:#aaa79d;--green:#167c68;--blue:#326b9a;--amber:#a56b13;--red:#b94a48;--mono:'DM Mono',monospace;--hand:'Kalam','Architects Daughter',cursive;--display:'Architects Daughter','Kalam',cursive;--max:1180px}
+*{box-sizing:border-box}html{scroll-behavior:smooth;scroll-padding-top:82px}body{margin:0;background-color:var(--paper);background-image:radial-gradient(#d8d4c8 .7px,transparent .7px);background-size:18px 18px;color:var(--ink);font:17px/1.65 var(--hand)}
+a{color:var(--green);text-decoration-style:wavy;text-underline-offset:3px}.wrap{width:min(var(--max),calc(100% - 42px));margin:auto}.mono,.eyebrow,.metric-value,.stat strong,.data-table th{font-family:var(--mono)}.eyebrow{font-size:11px;letter-spacing:.14em;text-transform:uppercase;color:var(--green)}
+.topbar{position:sticky;top:0;z-index:30;background:#fffef9ed;border-bottom:2px solid #333;backdrop-filter:blur(8px)}.nav{min-height:62px;display:flex;align-items:center;justify-content:space-between;gap:16px}.brand{font:19px var(--display);color:var(--ink);text-decoration:none}.brandmark{display:inline-grid;place-items:center;width:28px;height:28px;border:2px solid #333;border-radius:7px;background:#f8e9a9;margin-right:7px;font-size:13px}.navlinks{display:flex;gap:18px;flex-wrap:wrap}.navlinks a{font:15px var(--display);color:#333;text-decoration:none}
+.hero{padding:72px 0 55px}.hero-grid{display:grid;grid-template-columns:1.3fr .7fr;gap:35px;align-items:center}.hero h1{font:clamp(42px,6.5vw,76px)/1.03 var(--display);letter-spacing:-.04em;margin:15px 0 18px}.hero h1 span{color:var(--green)}.lead{font-size:19px;color:#55534d;max-width:760px}.hero-actions{display:flex;gap:10px;flex-wrap:wrap;margin-top:24px}.btn{border:2px solid #333;background:#fff6d9;color:#222;padding:9px 14px;border-radius:6px;box-shadow:2px 3px 0 #333;text-decoration:none;font:15px var(--display)}.btn.secondary{background:#fffef9}.profile,.card,.panel,.metric-card,.stage{border:2px solid #333;border-radius:9px;background:#fffef9;box-shadow:3px 4px 0 #333}.profile{padding:19px}.profile-head{display:flex;justify-content:space-between;border-bottom:1px dashed #aaa;padding-bottom:10px;font:12px var(--mono);color:#555}.spec{display:flex;justify-content:space-between;gap:12px;padding:8px 0;border-bottom:1px dashed #ddd;font-size:14px}.spec:last-child{border:0}.spec b{font:12px var(--mono);text-align:right}
+.stats{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-top:40px}.stat{border:2px solid #333;border-radius:8px;padding:14px;background:#fffef9;box-shadow:2px 3px 0 #aaa}.stat strong{display:block;font-size:25px;color:var(--green)}.stat span{font:11px var(--mono);color:#666}
+.notice{margin-top:20px;border:2px solid #9b762c;background:#fff6d9;color:#59451d;border-radius:7px;padding:13px 16px;font-size:14px}.section{padding:65px 0;border-top:2px dashed #aaa79d}.section-head{display:flex;justify-content:space-between;gap:25px;align-items:end;margin-bottom:27px}.section-head h2{font:clamp(29px,4vw,45px)/1.12 var(--display);margin:7px 0}.section-head p{max-width:570px;color:#555;font-size:15px;margin:0}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:15px}.card,.panel{padding:20px}.card h3,.panel h3{font:22px var(--display);margin:0 0 8px}.card p,.panel p{margin:5px 0;color:#4f4d47;font-size:15px}.pill{display:inline-block;border:1.5px solid #666;border-radius:5px;padding:3px 8px;background:#f7f0d8;font:13px var(--display);margin:3px 4px 3px 0}
+.steps{display:grid;gap:12px}.stage{overflow:hidden}.stage summary{cursor:pointer;list-style:none;padding:16px 19px;display:grid;grid-template-columns:42px 1fr auto;gap:12px;align-items:center}.stage summary::-webkit-details-marker{display:none}.stage summary:hover{background:#f8f4e8}.stage-no{font:20px var(--display);color:var(--green)}.stage-title{font:20px var(--display)}.stage-sub{display:block;font-size:13px;color:#666}.stage-body{border-top:1px dashed #aaa;padding:16px 20px 20px}.stage-body p,.stage-body li{font-size:15px}.stage-body ul{padding-left:21px}
+.callout{border-left:4px solid var(--green);background:#edf7f1;padding:12px 15px;border-radius:0 7px 7px 0;margin:14px 0;color:#294d40;font-size:15px}.warning{border-left-color:var(--amber);background:#fff6d9;color:#59451d}
+.data-table{width:100%;border-collapse:collapse;min-width:640px;background:#fffef9}.table-wrap{overflow:auto;border:2px solid #333;border-radius:8px;box-shadow:2px 3px 0 #aaa;margin:12px 0}.data-table th,.data-table td{text-align:left;padding:10px 12px;border-bottom:1px dashed #ccc;font-size:13px}.data-table th{background:#f2efdf;color:var(--green);font-size:11px;text-transform:uppercase}.data-table tr:last-child td{border:0}
+.controls{display:grid;grid-template-columns:1fr 1fr;gap:14px}.control{border:1.5px dashed #777;border-radius:8px;padding:12px;background:#fffef9}.control label{display:flex;justify-content:space-between;gap:10px;font:15px var(--display)}.control output{font:13px var(--mono);color:var(--green)}input[type=range]{width:100%;accent-color:#167c68;margin:12px 0 3px}select{width:100%;margin-top:8px;padding:7px 9px;border:1.5px solid #555;border-radius:6px;background:#fffef9;font:14px var(--mono);color:var(--ink)}
+.dashboard{display:grid;grid-template-columns:.85fr 1.15fr;gap:15px}.metrics{display:grid;grid-template-columns:1fr 1fr;gap:10px}.metric-card{padding:13px;box-shadow:2px 3px 0 #aaa}.metric-card span{display:block;font:11px var(--mono);color:#666}.metric-value{font-size:23px;color:var(--green);display:block;margin-top:4px}.metric-card small{font-size:11px;color:#777}.chart-panel{padding:15px;border:2px solid #333;border-radius:9px;background:#fffef9;box-shadow:3px 4px 0 #333;min-width:0;margin-top:14px}.chart-panel h3{font:21px var(--display);margin:0}.chart-wrap{height:260px;position:relative}.chart-wrap svg{width:100%;height:100%;overflow:visible}.chart-note{font-size:12px;color:#666;margin-top:5px}
+.codeblock{background:#f6f3e6;border:1.5px dashed #777;border-radius:7px;padding:12px 14px;font:12.5px/1.55 var(--mono);overflow:auto;color:#252522;margin:10px 0}
+.progress-track{height:14px;border:2px solid #333;border-radius:999px;background:#f6f3e6;overflow:hidden;margin:12px 0 6px}.progress-fill{height:100%;width:25%;background:repeating-linear-gradient(45deg,#167c68,#167c68 10px,#1e947d 10px,#1e947d 20px)}
+.footer{padding:35px 0 50px;border-top:2px dashed #aaa;color:#555;font-size:13px}.footer-inner{display:flex;justify-content:space-between;gap:15px;flex-wrap:wrap}.topbtn{position:fixed;right:17px;bottom:17px;border:2px solid #333;border-radius:30px;background:#fff6d9;padding:9px 14px;font:14px var(--display);box-shadow:2px 3px 0 #333;cursor:pointer}
+@media(max-width:850px){.hero-grid,.dashboard{grid-template-columns:1fr}.stats{grid-template-columns:repeat(2,1fr)}.section-head{display:block}.section-head p{margin-top:10px}.navlinks{gap:10px}.navlinks a{font-size:12px}}
+@media(max-width:600px){.wrap{width:calc(100% - 26px)}.navlinks a:nth-child(n+4){display:none}.hero{padding-top:48px}.hero h1{font-size:44px}.stats,.grid2,.controls{grid-template-columns:1fr}.section{padding:48px 0}.metrics{grid-template-columns:1fr 1fr}.stage summary{grid-template-columns:30px 1fr auto;padding:13px}.stage-body{padding:13px}.data-table{min-width:620px}}
+</style>
+</head>
+<body>
+<header class="topbar">
+  <div class="wrap nav">
+    <a class="brand" href="#top"><span class="brandmark">M1</span>MEDIAN ONE <span style="font:10px var(--mono);color:#777">/ HARNESS LAB · P0–P4 (25%)</span></a>
+    <nav class="navlinks">
+      <a href="#architecture">Architecture</a>
+      <a href="#phases">Evolution P0–P4</a>
+      <a href="#budget-explorer">Context Slider</a>
+      <a href="#provider-explorer">Provider Explorer</a>
+      <a href="#decisions">Decisions</a>
+    </nav>
+  </div>
+</header>
+
+<main id="top">
+<section class="hero">
+  <div class="wrap">
+    <div class="hero-grid">
+      <div>
+        <div class="eyebrow">HARNESS ENGINEERING · MILESTONE 25% · P0 THROUGH P4 · DECEMBER 2026</div>
+        <h1>Building an <span>observable,<br>model-aware</span><br>agent harness.</h1>
+        <p class="lead"><strong>Median One</strong> marks the first 25% milestone of <code>harness-lab</code>. Across five phases (P0–P4), we built a Deep Agents + LangGraph runtime with callback-level lifecycle tracing, a multi-provider Model Gateway, a FastAPI HTTP layer, persistent SQLite + Alembic conversations, and a deterministic model-aware Context Manager.</p>
+        <div class="progress-track" aria-label="Project progress 25 percent"><div class="progress-fill"></div></div>
+        <div class="mono" style="font-size:11px;color:#666">MILESTONE PROGRESS: 25% COMPLETE · TAGGED p0-complete → p4-complete</div>
+        <div class="hero-actions">
+          <a class="btn" href="#phases">FOLLOW THE EVOLUTION ↓</a>
+          <a class="btn secondary" href="#budget-explorer">INTERACTIVE EXPLORERS ↗</a>
+        </div>
+      </div>
+
+      <aside class="profile">
+        <div class="profile-head"><span>HARNESS NOTEBOOK</span><span>MEDIAN ONE · 25%</span></div>
+        <div class="spec"><span>Agent Runtime</span><b>Deep Agents 0.7.48 · LangGraph 1.3.1</b></div>
+        <div class="spec"><span>Local Inference</span><b>vLLM · Qwen2.5-1.5B-AWQ (4,096 ctx)</b></div>
+        <div class="spec"><span>External Provider</span><b>OpenRouter Chat Completions</b></div>
+        <div class="spec"><span>HTTP API Layer</span><b>FastAPI 0.166.0 · Uvicorn 0.56.0</b></div>
+        <div class="spec"><span>Persistence</span><b>SQLite · SQLAlchemy 2.1.10 · Alembic</b></div>
+        <div class="spec"><span>Token Estimation</span><b>tiktoken (cl100k / o200k) + fallback</b></div>
+        <div class="spec"><span>Offline Regression</span><b>61 passed · 0 failed</b></div>
+      </aside>
+    </div>
+
+    <div class="stats">
+      <div class="stat"><strong>5</strong><span>Completed tags (p0–p4-complete)</span></div>
+      <div class="stat"><strong>61</strong><span>Offline unit tests passing</span></div>
+      <div class="stat"><strong>12</strong><span>Captured P0 lifecycle trace events</span></div>
+      <div class="stat"><strong>7 / 10</strong><span>Live calls used in P1 gateway audit</span></div>
+    </div>
+
+    <div class="notice"><b>Measurement &amp; scope boundary:</b> All timings, token counts, and tool outputs shown on this page come from actual test runs and live vLLM / OpenRouter executions in this repository. Token estimates for non-OpenAI models via <code>tiktoken:cl100k_base</code> are explicitly marked approximate. OpenRouter <code>:free</code> rate-limit rejections (HTTP 429) and low-credit <code>max_tokens</code> rejections (HTTP 402) are reported honestly alongside successful runs.</div>
+  </div>
+</section>
+
+<section class="section" id="architecture">
+  <div class="wrap">
+    <div class="section-head">
+      <div><div class="eyebrow">01 / LAYERED ARCHITECTURE</div><h2>Five clean boundaries from HTTP down to the model.</h2></div>
+      <p>Each milestone added one focused layer without rewriting earlier orchestration or leaking provider logic into agent business code.</p>
+    </div>
+    <div class="grid2">
+      <article class="card">
+        <h3>P0 — Runtime &amp; Lifecycle Tracing</h3>
+        <p>Wraps <code>deepagents.create_deep_agent</code> inside <code>runtime/deep-agents/</code> with deterministic <code>calculate_total</code> tool execution and LangGraph <code>LifecycleTraceCallback</code>.</p>
+        <span class="pill">p0-complete</span><span class="pill">12 trace events</span><span class="pill">2,964.68 ms live</span>
+      </article>
+      <article class="card">
+        <h3>P1 — Model Gateway &amp; Routing</h3>
+        <p>Abstracts <code>LocalVLLMProvider</code> and <code>OpenRouterProvider</code> behind <code>ModelRegistry</code> with Deterministic, Semantic, and Hybrid routers plus <code>GenerationBudget</code>.</p>
+        <span class="pill">p1-complete</span><span class="pill">3 routing modes</span><span class="pill">7 / 10 live calls</span>
+      </article>
+      <article class="card">
+        <h3>P2 &amp; P3 — FastAPI &amp; Persistent Conversations</h3>
+        <p>Exposes <code>/health</code>, <code>/health/ready</code>, <code>/v1/agent/run</code>, and <code>/v1/conversations</code> backed by SQLAlchemy 2.x, Alembic migrations, and per-conversation locking.</p>
+        <span class="pill">p2-complete</span><span class="pill">p3-complete</span><span class="pill">Survives restarts</span>
+      </article>
+      <article class="card">
+        <h3>P4 — Model-Aware Context Manager</h3>
+        <p>Computes output reserve + safety margin + Deep Agents tool overhead from <code>ModelSpec.context_window</code> and prunes older <code>(user, assistant)</code> pairs deterministically.</p>
+        <span class="pill">p4-complete</span><span class="pill">Coherent pairs</span><span class="pill">Privacy-safe logs</span>
+      </article>
+    </div>
+    <div class="callout">Two-step execution flow in P4: <code>AgentAPIService</code> first calls <code>ModelGateway.resolve_decision()</code> to pick the model, runs <code>ContextManager.assemble()</code> for that exact model's <code>context_window</code>, and then calls <code>ModelGateway.run_agent(decision=..., history=...)</code> so routing never shifts mid-flight.</div>
+  </div>
+</section>
+
+<section class="section" id="phases">
+  <div class="wrap">
+    <div class="section-head">
+      <div><div class="eyebrow">02 / EVOLUTION LOG (P0 → P4)</div><h2>What we built, what failed first, and what passed.</h2></div>
+      <p>Expand any milestone stage to inspect the schema, live execution traces, and verified test outcomes from <code>docs/P0_*.md</code> through <code>docs/P4_*.md</code>.</p>
+    </div>
+
+    <div class="steps">
+      <details class="stage" open>
+        <summary>
+          <span class="stage-no">P0</span>
+          <span><span class="stage-title">First Working AI Agent &amp; Lifecycle Observability</span><span class="stage-sub">Deep Agents 0.7.48 · LangGraph 1.3.1 · Local vLLM Qwen2.5-1.5B-AWQ · 12-event trace</span></span>
+          <span class="pill">p0-complete</span>
+        </summary>
+        <div class="stage-body">
+          <p>After switching P0 from a stalled OpenRouter free endpoint to local vLLM in WSL2 Ubuntu 24.04, initial live testing surfaced HTTP 400 (<code>"auto" tool choice requires --enable-auto-tool-choice and --tool-call-parser to be set</code>) and a 2,048-token ceiling vs ~2,601–2,962 tokens of Deep Agents tool schemas. Restarting vLLM with <code>--tool-call-parser hermes</code> and <code>--max-model-len 4096</code> unblocked full end-to-end tool execution.</p>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead><tr><th>#</th><th>Offset</th><th>Duration</th><th>Event</th><th>Observed Payload Summary</th></tr></thead>
+              <tbody>
+                <tr><td>01</td><td>+32.87 ms</td><td>-</td><td><code>user_request_received</code></td><td>Prompt: 12 items priced at 250 each</td></tr>
+                <tr><td>02</td><td>+34.13 ms</td><td>-</td><td><code>agent_execution_started</code></td><td>Root <code>LangGraph</code> · <code>initial_messages=1</code></td></tr>
+                <tr><td>03</td><td>+42.63 ms</td><td>-</td><td><code>model_invocation_started</code> (#1)</td><td><code>Qwen/Qwen2.5-1.5B-Instruct-AWQ</code> · 2 messages</td></tr>
+                <tr><td>04</td><td>+2705.66 ms</td><td>2663.02 ms</td><td><code>model_response_received</code></td><td><code>has_tool_calls=true</code> · 2,824 in / 30 out (2,854 tok)</td></tr>
+                <tr><td>05</td><td>+2705.70 ms</td><td>-</td><td><code>tool_call_decision_detected</code></td><td><code>source=model_decision</code> · <code>calculate_total(250, 12)</code></td></tr>
+                <tr><td>06</td><td>+2707.61 ms</td><td>-</td><td><code>tool_execution_started</code></td><td><code>source=python_tool_execution</code> · <code>calculate_total</code></td></tr>
+                <tr><td>07</td><td>+2707.95 ms</td><td>0.33 ms</td><td><code>tool_execution_completed</code></td><td><code>tool_result={"total": 3000}</code></td></tr>
+                <tr><td>08</td><td>+2708.30 ms</td><td>1.81 ms</td><td><code>tool_result_appended</code></td><td><code>ToolNode</code> appended <code>ToolMessage</code></td></tr>
+                <tr><td>09</td><td>+2710.50 ms</td><td>-</td><td><code>model_invocation_started</code> (#2)</td><td>4 messages in state (prefix-cached)</td></tr>
+                <tr><td>10</td><td>+2963.77 ms</td><td>253.26 ms</td><td><code>model_response_received</code></td><td><code>has_tool_calls=false</code> · 2,880 in / 25 out (2,905 tok)</td></tr>
+                <tr><td>11</td><td>+2963.80 ms</td><td>-</td><td><code>final_response_received</code></td><td><code>The total cost for 12 items priced at 250 each is **$3000**.</code></td></tr>
+                <tr><td>12</td><td>+2964.68 ms</td><td>2930.55 ms</td><td><code>graph_execution_completed</code></td><td>2 model calls · 1 tool call · 0 errors</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <p><code>examples/trace_first_agent.py</code> prints this chronological trace and generates a standalone HTML execution timeline (`docs/P0_EXECUTION_TRACE.html`). Offline unit suite: <b>21 passed</b>; live vLLM test: <b>1 passed</b>.</p>
+        </div>
+      </details>
+
+      <details class="stage">
+        <summary>
+          <span class="stage-no">P1</span>
+          <span><span class="stage-title">Model Gateway, Registry &amp; Three Routing Strategies</span><span class="stage-sub">Local vLLM + OpenRouter · Deterministic, Semantic &amp; Hybrid · 7 / 10 live call budget</span></span>
+          <span class="pill">p1-complete</span>
+        </summary>
+        <div class="stage-body">
+          <p>Implemented <code>ModelRegistry</code> as the single source of truth tracking <code>context_window</code>, <code>ToolCallingStatus</code> (<code>VERIFIED</code> vs <code>UNVERIFIED</code> vs <code>UNSUPPORTED</code>), pricing, health, and <code>max_tokens</code>. Hard constraints in <code>HybridRouter</code> always override semantic classifier recommendations — proven live when local Qwen's classifier returned <code>tools_required=false</code> while <code>HybridRouter</code> still enforced caller <code>requires_tools=True</code>.</p>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead><tr><th>Provider &amp; Model</th><th>Strategy / Phase</th><th>HTTP Status</th><th>Latency</th><th>Calls</th><th>Tool Execution</th></tr></thead>
+              <tbody>
+                <tr><td><code>openrouter</code> · <code>google/gemma-4-26b-a4b-it:free</code></td><td>Direct responsiveness</td><td>429 <code>rate_limit</code></td><td>-</td><td>0</td><td>Left <code>unverified</code></td></tr>
+                <tr><td><code>openrouter</code> · <code>google/gemma-4-31b-it:free</code></td><td>Direct responsiveness</td><td>429 <code>rate_limit</code></td><td>-</td><td>0</td><td>Left <code>unverified</code></td></tr>
+                <tr><td><code>local_vllm</code> · <code>Qwen/Qwen2.5-1.5B-Instruct-AWQ</code></td><td>Hybrid E2E (classifier + agent)</td><td>200 OK</td><td>616.19 ms</td><td>3</td><td><code>calculate_total(250, 12) → 3000</code></td></tr>
+                <tr><td><code>openrouter</code> · <code>openai/gpt-4.1-nano</code> (no <code>max_tokens</code>)</td><td>Initial agent probe</td><td>402 <code>budget</code></td><td>-</td><td>0</td><td>Rejected 65k default cap</td></tr>
+                <tr><td><code>openrouter</code> · <code>openai/gpt-4.1-nano</code> (<code>max_tokens=1024</code>)</td><td>Deterministic agent</td><td>200 OK</td><td>4537.41 ms</td><td>2</td><td><code>calculate_total(250, 12) → 3000</code></td></tr>
+                <tr><td><code>openrouter</code> · <code>google/gemini-2.5-flash-lite</code> (<code>max_tokens=1024</code>)</td><td>Deterministic agent</td><td>200 OK</td><td>2259.37 ms</td><td>2</td><td><code>calculate_total(250, 12) → 3000</code></td></tr>
+              </tbody>
+            </table>
+          </div>
+          <div class="callout warning"><b>Engineering fix from live testing:</b> OpenRouter rejected default 65,536 completion requests with HTTP 402 on a low-credit balance. Adding <code>ModelSpec.max_tokens=1024</code> and mapping HTTP 402 to <code>ErrorCategory.BUDGET</code> resolved this cleanly within <b>7 / 10</b> functional calls.</div>
+        </div>
+      </details>
+
+      <details class="stage">
+        <summary>
+          <span class="stage-no">P2</span>
+          <span><span class="stage-title">FastAPI HTTP Foundation &amp; Acceptance Audit</span><span class="stage-sub">/health · /health/ready · /v1/agent/run · X-Request-ID · Worker-thread timeout handling</span></span>
+          <span class="pill">p2-complete</span>
+        </summary>
+        <div class="stage-body">
+          <p>Added a thin FastAPI transport layer (<code>api/</code>) separated into schemas, config, HTTP error mapping, and <code>AgentAPIService</code>. Because <code>ModelGateway.run_agent()</code> is synchronous, <code>AgentAPIService.run_agent()</code> offloads execution via <code>asyncio.to_thread()</code> wrapped in <code>asyncio.wait_for(..., timeout=settings.request_timeout_seconds)</code> so concurrent <code>GET /health</code> requests never block on the event loop.</p>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead><tr><th>Endpoint / Check</th><th>HTTP Status</th><th>Observed Latency</th><th>Verified Outcome</th></tr></thead>
+              <tbody>
+                <tr><td><code>GET /health</code></td><td>200 OK</td><td>0.40 ms</td><td><code>{"status":"ok","version":"0.2.0"}</code> (provider-independent)</td></tr>
+                <tr><td><code>GET /health/ready</code></td><td>200 OK</td><td>3431.24 ms</td><td><code>local_vllm</code> (1 model) &amp; <code>openrouter</code> (438 models), 0 gen calls</td></tr>
+                <tr><td><code>GET /openapi.json</code></td><td>200 OK</td><td>16.79 ms</td><td>Swagger UI <code>/docs</code> &amp; schema examples active</td></tr>
+                <tr><td><code>POST /v1/agent/run</code></td><td>200 OK</td><td>3075.28 ms</td><td><code>X-Request-ID: p2-live-e2e-001</code> · <code>**$3000**</code></td></tr>
+              </tbody>
+            </table>
+          </div>
+          <p>Audit fix: removed a redundant semantic pre-routing branch in <code>api/service.py</code> so <code>SemanticRouter</code>'s classification rationale propagates intact. Documented that cancelling an awaited <code>asyncio.to_thread</code> future returns <code>504</code> immediately while the background worker thread finishes on its own socket timeout.</p>
+        </div>
+      </details>
+
+      <details class="stage">
+        <summary>
+          <span class="stage-no">P3</span>
+          <span><span class="stage-title">Persistent Multi-Turn Conversation Management</span><span class="stage-sub">SQLite · SQLAlchemy 2.x · Alembic · Per-conversation lock · Restart persistence verified</span></span>
+          <span class="pill">p3-complete</span>
+        </summary>
+        <div class="stage-body">
+          <p>Introduced <code>db/</code> (<code>conversations</code> and <code>messages</code> tables with <code>PRAGMA foreign_keys=ON</code>, <code>WAL</code> mode, and <code>UniqueConstraint("conversation_id", "sequence_number")</code>) plus Alembic migration <code>0001_initial_conversations</code>. Added <code>history</code> support to P0 <code>execute_task()</code> and P1 <code>ModelGateway.run_agent()</code> while slicing <code>messages[input_message_count:]</code> so tool calls remain turn-local.</p>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead><tr><th>Seq</th><th>Role</th><th>Status</th><th>Content</th><th>Live Execution Result</th></tr></thead>
+              <tbody>
+                <tr><td>1</td><td><code>user</code></td><td><code>completed</code></td><td><code>Calculate the cost of 12 items at 250 each.</code></td><td><code>history_messages_used=0</code> · 2,910.63 ms</td></tr>
+                <tr><td>2</td><td><code>assistant</code></td><td><code>completed</code></td><td><code>The total cost for 12 items at $250 each is $3000.</code></td><td><code>calculate_total(250, 12) → 3000</code></td></tr>
+                <tr><td>3</td><td><code>user</code></td><td><code>completed</code></td><td><code>What if the quantity becomes 20?</code></td><td><code>history_messages_used=2</code> · 583.01 ms</td></tr>
+                <tr><td>4</td><td><code>assistant</code></td><td><code>completed</code></td><td><code>The total cost for 20 items at $250 each is $5000.</code></td><td><code>calculate_total(250, 20) → 5000</code></td></tr>
+              </tbody>
+            </table>
+          </div>
+          <p>After terminating Uvicorn #1 and starting Uvicorn #2 against <code>sqlite:///data/harness_lab.db</code>, <code>GET /v1/conversations/conv-7e1535597135</code> and <code>/messages</code> returned all 4 messages in chronological order. Failed turns stay marked <code>failed</code> and are excluded from future context without creating fabricated replies.</p>
+        </div>
+      </details>
+
+      <details class="stage">
+        <summary>
+          <span class="stage-no">P4</span>
+          <span><span class="stage-title">Initial Model-Aware Context Management</span><span class="stage-sub">TokenEstimator · ContextManager · Coherent pair pruning · Privacy-safe diagnostics</span></span>
+          <span class="pill">p4-complete</span>
+        </summary>
+        <div class="stage-body">
+          <p>Built <code>context/</code> independently of HTTP. <code>ContextManager.assemble()</code> reads <code>ModelSpec.context_window</code> and <code>max_tokens</code> from the P1 registry, reserves output + safety margin + Deep Agents tool overhead (<code>2,900</code> tokens) + system prompt + current prompt, groups completed history into coherent <code>(user, assistant)</code> pairs, selects the newest contiguous suffix that fits, and records every excluded message without logging message bodies.</p>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead><tr><th>Live Turn</th><th>Available</th><th>Selected</th><th>Excluded</th><th>Est. Input Tok</th><th>Utilization</th><th>Response</th></tr></thead>
+              <tbody>
+                <tr><td>Turn 1 (alpha note)</td><td>0</td><td>0</td><td>0</td><td>3,294</td><td>91.91%</td><td><code>Acknowledged.</code></td></tr>
+                <tr><td>Turn 2 (beta note)</td><td>2</td><td>0</td><td>2 (Turn 1)</td><td>3,294</td><td>91.91%</td><td><code>Acknowledged.</code></td></tr>
+                <tr><td>Turn 3 (12 × 250)</td><td>4</td><td>2 (Turn 2)</td><td>2 (Turn 1)</td><td>3,322</td><td>92.69%</td><td><code>$3000</code> via <code>calculate_total</code></td></tr>
+                <tr><td><b>Turn 4 (qty → 20)</b></td><td><b>6</b></td><td><b>4 (Turns 2 &amp; 3)</b></td><td><b>2 (Turn 1)</b></td><td><b>3,360</b></td><td><b>93.75%</b></td><td><b><code>$5000</code> (from retained Turn 3)</b></td></tr>
+              </tbody>
+            </table>
+          </div>
+          <p>Oversized current user messages raise <code>ContextBudgetError</code> → HTTP <code>422 context_budget_exceeded</code> rather than truncating system instructions or the active prompt. Full offline suite across P0–P4: <b>61 passed, 1 deselected in 5.31s</b>.</p>
+        </div>
+      </details>
+    </div>
+  </div>
+</section>
+
+<section class="section" id="budget-explorer">
+  <div class="wrap">
+    <div class="section-head">
+      <div><div class="eyebrow">03 / INTERACTIVE CONTEXT &amp; BUDGET SLIDERS</div><h2>Tune context budgets and inspect P4 turn selection.</h2></div>
+      <p>Adjust safety margin, output reservation, and model window using the exact <code>ContextManager</code> formula, or step through the live 4-turn Qwen run.</p>
+    </div>
+
+    <div class="panel" style="margin-bottom:15px">
+      <div class="controls">
+        <div class="control">
+          <label for="ctxModel">Selected Registry Model</label>
+          <select id="ctxModel">
+            <option value="qwen" selected>local_vllm · Qwen2.5-1.5B-AWQ (4,096)</option>
+            <option value="nano">openrouter · GPT-4.1 Nano (1,047,576)</option>
+            <option value="flash">openrouter · Gemini 2.5 Flash Lite (1,048,576)</option>
+          </select>
+        </div>
+        <div class="control">
+          <label for="turnSlider">Live P4 Qwen Turn <output id="turnOut">Turn 4</output></label>
+          <input id="turnSlider" type="range" min="1" max="4" step="1" value="4">
+        </div>
+        <div class="control">
+          <label for="safetySlider">Safety Margin Tokens <output id="safetyOut">256 tok</output></label>
+          <input id="safetySlider" type="range" min="0" max="512" step="64" value="256">
+        </div>
+        <div class="control">
+          <label for="reserveSlider">Output Reserve Tokens <output id="reserveOut">256 tok</output></label>
+          <input id="reserveSlider" type="range" min="128" max="1024" step="128" value="256">
+        </div>
+      </div>
+
+      <div class="dashboard" style="margin-top:14px">
+        <div>
+          <div class="metrics">
+            <div class="metric-card"><span>EFFECTIVE INPUT BUDGET</span><b class="metric-value" id="effBudgetVal">3,584</b><small>tokens after reserve &amp; margin</small></div>
+            <div class="metric-card"><span>HISTORY CAPACITY</span><b class="metric-value" id="histCapVal">609</b><small>tokens left after fixed overhead</small></div>
+            <div class="metric-card"><span>LIVE TURN SELECTION</span><b class="metric-value" id="liveSelVal">4 / 6</b><small id="liveExclNote">2 older messages excluded</small></div>
+            <div class="metric-card"><span>LIVE UTILIZATION</span><b class="metric-value" id="liveUtilVal">93.75%</b><small id="liveTokNote">3,360 est. input tokens</small></div>
+          </div>
+          <div class="callout" id="budgetCallout">Turn 4 retained Turns 2 &amp; 3 (4 messages) and excluded Turn 1 (344 tokens) with reason <code>exceeds_token_budget</code>, letting Qwen answer <b>$5000</b>.</div>
+        </div>
+        <div class="chart-panel" style="margin-top:0">
+          <h3>Live P4 Qwen Context Trajectory (Turn 1 → Turn 4)</h3>
+          <div class="chart-wrap"><svg id="budgetSvg" viewBox="0 0 640 260"></svg></div>
+          <p class="chart-note" id="budgetNote">Estimated input tokens across the 4 measured turns of conv-0fd754265b2e (Qwen2.5-1.5B-Instruct-AWQ, window=4,096).</p>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="section" id="provider-explorer">
+  <div class="wrap">
+    <div class="section-head">
+      <div><div class="eyebrow">04 / INTERACTIVE PROVIDER &amp; MODEL EXPLORER</div><h2>Same Deep Agents runtime. Multiple providers.</h2></div>
+      <p>Switch validated models and metrics from our P1–P4 runs. Only actual measured numbers are displayed.</p>
+    </div>
+
+    <div class="panel" style="margin-bottom:15px">
+      <div class="controls">
+        <div class="control">
+          <label for="providerPick">Validated Model</label>
+          <select id="providerPick">
+            <option value="qwen" selected>local_vllm · Qwen2.5-1.5B-Instruct-AWQ</option>
+            <option value="nano">openrouter · openai/gpt-4.1-nano</option>
+            <option value="flash">openrouter · google/gemini-2.5-flash-lite</option>
+          </select>
+        </div>
+        <div class="control">
+          <label for="providerMetric">Measured Metric</label>
+          <select id="providerMetric">
+            <option value="latency">End-to-End Agent Latency (ms)</option>
+            <option value="tokens">Total Tokens Used (2 turns)</option>
+            <option value="context">Context Window Capacity (tokens)</option>
+          </select>
+        </div>
+      </div>
+    </div>
+
+    <div class="dashboard">
+      <div class="panel">
+        <h3>Selected Model Profile</h3>
+        <p id="selectedModelDesc">local_vllm · Qwen/Qwen2.5-1.5B-Instruct-AWQ · Tool calling VERIFIED</p>
+        <div class="metrics">
+          <div class="metric-card"><span>SELECTED MODEL</span><b class="metric-value" id="selMetricVal">616.19</b><small id="selMetricUnit">ms (P1 Hybrid E2E)</small></div>
+          <div class="metric-card"><span>TOOL RESULT</span><b class="metric-value" id="toolResultVal">3,000</b><small>calculate_total(250, 12)</small></div>
+        </div>
+        <div class="callout" id="providerInsight">Local Qwen executed both turns of Deep Agents in 616.19 ms with zero external token cost and full 12-event lifecycle tracing.</div>
+      </div>
+      <div class="chart-panel" style="margin-top:0">
+        <h3 id="providerChartTitle">End-to-End Agent Latency Across Validated Models (ms)</h3>
+        <div class="chart-wrap"><svg id="providerSvg" viewBox="0 0 640 260"></svg></div>
+        <div class="chart-note">Measured standardized 12 × 250 tool-calling runs through ModelGateway.</div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="section" id="decisions">
+  <div class="wrap">
+    <div class="section-head">
+      <div><div class="eyebrow">05 / ENGINEERING DECISIONS &amp; REPRODUCIBILITY</div><h2>What the first 25% established.</h2></div>
+      <p>Every design choice was validated against real failure modes in local serving, external APIs, concurrency, and small context windows.</p>
+    </div>
+
+    <div class="grid2">
+      <article class="card">
+        <h3>Verify tool calling empirically</h3>
+        <p>OpenRouter API metadata alone does not guarantee tool availability, and local vLLM silently rejects tools unless <code>--enable-auto-tool-choice</code> and a parser (<code>hermes</code>) are enabled. <code>ModelRegistry</code> tracks <code>ToolCallingStatus</code> explicitly.</p>
+      </article>
+      <article class="card">
+        <h3>Offload sync execution safely</h3>
+        <p><code>ModelGateway.run_agent()</code> runs inside <code>asyncio.to_thread()</code> with <code>asyncio.wait_for()</code> so FastAPI returns <code>504</code> cleanly on timeout while concurrent <code>/health</code> checks stay sub-millisecond.</p>
+      </article>
+      <article class="card">
+        <h3>Serialize turns per conversation</h3>
+        <p><code>ConversationLockManager</code> + <code>UniqueConstraint("conversation_id", "sequence_number")</code> prevent concurrent requests to the same conversation from racing or corrupting message order.</p>
+      </article>
+      <article class="card">
+        <h3>Prune coherent pairs, never fail silently</h3>
+        <p><code>ContextManager</code> pairs <code>(user, assistant)</code> turns, excludes failed messages, records exact exclusion reasons, and raises <code>422 context_budget_exceeded</code> when even the current input exceeds capacity.</p>
+      </article>
+    </div>
+
+    <div class="callout warning"><b>Honest limitations at Median One (25%):</b> No semantic retrieval/RAG, conversation summarization, auth, or streaming yet. Token estimates for non-OpenAI models use <code>tiktoken:cl100k_base</code> conservatively (<code>tokens_approximate=True</code>). Single-process locks assume one API process until distributed locking is added later.</div>
+
+    <div class="panel" style="margin-top:15px">
+      <h3>Exact Commands to Run &amp; Verify</h3>
+      <pre class="codeblock">uv sync
+uv run alembic upgrade head
+uv run pytest -v
+uv run python examples/trace_first_agent.py
+uv run python -m api</pre>
+    </div>
+  </div>
+</section>
+</main>
+
+<footer class="footer">
+  <div class="wrap footer-inner">
+    <div><b style="font:20px var(--display)">MEDIAN ONE · HARNESS LAB</b><br>P0–P4 Engineering Milestone (25%) · 2026</div>
+    <div>GitHub Pages · <a href="#top">Back to top ↑</a></div>
+  </div>
+</footer>
+<button class="topbtn" onclick="window.scrollTo({top:0,behavior:'smooth'})">↑ Back to top</button>
+
+<script>
+const TURNS=[
+  {turn:1,label:'T1 (alpha)',avail:0,sel:0,excl:0,est:3294,cur:336,util:91.91,note:'Turn 1: 336-token alpha archive note; no prior history yet. Output: "Acknowledged."'},
+  {turn:2,label:'T2 (beta)',avail:2,sel:0,excl:2,est:3294,cur:336,util:91.91,note:'Turn 2: Turn 1 (344 tok) exceeded remaining 290-tok budget, so Turn 1 was excluded (exceeds_token_budget).'},
+  {turn:3,label:'T3 (12×250)',avail:4,sel:2,excl:2,est:3322,cur:20,util:92.69,note:'Turn 3: 606 tok available for history; Turn 2 retained (2/4), Turn 1 excluded. Invoked calculate_total(250, 12) → $3000.'},
+  {turn:4,label:'T4 (qty→20)',avail:6,sel:4,excl:2,est:3360,cur:17,util:93.75,note:'Turn 4: 609 tok available for history; Turns 2 & 3 retained (4/6), Turn 1 excluded. Answered $5000 from retained Turn 3 context.'}
+];
+const MODELS={
+  qwen:{name:'Qwen2.5-1.5B-Instruct-AWQ',ctx:4096,maxOut:4096,latency:616.19,tokens:5759,desc:'local_vllm · Qwen/Qwen2.5-1.5B-Instruct-AWQ · Tool calling VERIFIED',insight:'Local Qwen completed P1 Hybrid E2E in 616.19 ms with $0 external API cost and P4 live context selection at 93.75% utilization.'},
+  nano:{name:'openai/gpt-4.1-nano',ctx:1047576,maxOut:1024,latency:4537.41,tokens:4388,desc:'openrouter · openai/gpt-4.1-nano · Tool calling VERIFIED (max_tokens=1024)',insight:'OpenRouter GPT-4.1 Nano invoked calculate_total(250, 12) cleanly once max_tokens=1024 avoided the 65k default credit limit.'},
+  flash:{name:'google/gemini-2.5-flash-lite',ctx:1048576,maxOut:1024,latency:2259.37,tokens:5140,desc:'openrouter · google/gemini-2.5-flash-lite · Tool calling VERIFIED (max_tokens=1024)',insight:'OpenRouter Gemini 2.5 Flash Lite was the fastest validated external model at 2,259.37 ms with accurate tool execution.'}
+};
+const $=id=>document.getElementById(id),fmt=(v,d=0)=>Number(v).toLocaleString('en-US',{minimumFractionDigits:d,maximumFractionDigits:d});
+function drawChart(svgId,labels,values,color='#167c68',digits=0,highlightIdx=-1){
+  const svg=$(svgId),max=Math.max(...values)*1.18||1,L=64,R=612,T=22,B=215,W=R-L,H=B-T;
+  const y=v=>B-v/max*H,x=i=>L+i*(W/(labels.length-1||1));
+  let s='';
+  for(let i=0;i<=4;i++){
+    const v=max*i/4,yy=y(v);
+    s+=`<line x1="${L}" y1="${yy}" x2="${R}" y2="${yy}" stroke="#ddd8ca" stroke-dasharray="4 5"/>`;
+    s+=`<text x="${L-8}" y="${yy+4}" text-anchor="end" font-size="11" fill="#777" font-family="DM Mono">${fmt(v,digits>0&&max<100?1:0)}</text>`;
+  }
+  s+=`<line x1="${L}" y1="${B}" x2="${R}" y2="${B}" stroke="#555"/>`;
+  if(labels.length>1){
+    s+=`<path d="${values.map((v,i)=>(i?'L':'M')+x(i)+','+y(v)).join(' ')}" fill="none" stroke="${color}" stroke-width="3"/>`;
+  }
+  values.forEach((v,i)=>{
+    const active=(i===highlightIdx);
+    s+=`<circle cx="${x(i)}" cy="${y(v)}" r="${active?8:6}" fill="${active?'#167c68':'#f0c65a'}" stroke="#252522" stroke-width="${active?2.5:1.5}"/>`;
+    s+=`<text x="${x(i)}" y="${B+23}" text-anchor="middle" font-size="12" fill="${active?'#167c68':'#555'}" font-weight="${active?'700':'400'}" font-family="DM Mono">${labels[i]}</text>`;
+    s+=`<text x="${x(i)}" y="${y(v)-13}" text-anchor="middle" font-size="12.5" fill="#252522" font-family="DM Mono">${fmt(v,digits)}</text>`;
+  });
+  svg.innerHTML=s;
+}
+function updateBudget(){
+  const modelKey=$('ctxModel').value,m=MODELS[modelKey];
+  const tIdx=+$('turnSlider').value-1,t=TURNS[tIdx];
+  const safety=+$('safetySlider').value,reserveRaw=+$('reserveSlider').value;
+  const reserve=Math.min(reserveRaw,m.maxOut);
+  const effBudget=Math.max(0,m.ctx-reserve-safety);
+  const fixedOverhead=55+2900+t.cur+3;
+  const histCap=Math.max(0,effBudget-fixedOverhead);
+  $('turnOut').textContent='Turn '+t.turn;
+  $('safetyOut').textContent=fmt(safety)+' tok';
+  $('reserveOut').textContent=fmt(reserve)+' tok'+(reserve<reserveRaw?' (capped)':'');
+  $('effBudgetVal').textContent=fmt(effBudget);
+  $('histCapVal').textContent=fmt(histCap);
+  $('liveSelVal').textContent=t.sel+' / '+t.avail;
+  $('liveExclNote').textContent=t.excl+' older message(s) excluded';
+  $('liveUtilVal').textContent=fmt(t.util,2)+'%';
+  $('liveTokNote').textContent=fmt(t.est)+' est. input tokens (Qwen 4,096)';
+  $('budgetCallout').innerHTML=t.note+` Selected budget model (<b>${m.name}</b>) leaves <b>${fmt(histCap)}</b> tokens for conversation history at safety=${safety}, reserve=${reserve}.`;
+  drawChart('budgetSvg',TURNS.map(x=>x.label),TURNS.map(x=>x.est),'#326b9a',0,tIdx);
+}
+['ctxModel','turnSlider','safetySlider','reserveSlider'].forEach(id=>{
+  $(id).oninput=updateBudget;$(id).onchange=updateBudget;
+});
+updateBudget();
+
+function updateProvider(){
+  const key=$('providerPick').value,metric=$('providerMetric').value,m=MODELS[key];
+  const meta={
+    latency:{title:'End-to-End Agent Latency Across Validated Models (ms)',unit:'ms (2-turn tool run)',digits:2,vals:[MODELS.qwen.latency,MODELS.nano.latency,MODELS.flash.latency]},
+    tokens:{title:'Total Tokens Used Across Validated Models',unit:'total tokens',digits:0,vals:[MODELS.qwen.tokens,MODELS.nano.tokens,MODELS.flash.tokens]},
+    context:{title:'Registry Context Window Capacity (tokens)',unit:'max context tokens',digits:0,vals:[MODELS.qwen.ctx,MODELS.nano.ctx,MODELS.flash.ctx]}
+  }[metric];
+  const order=['qwen','nano','flash'];
+  $('selectedModelDesc').textContent=m.desc;
+  $('selMetricVal').textContent=fmt(meta.vals[order.indexOf(key)],meta.digits);
+  $('selMetricUnit').textContent=meta.unit;
+  $('providerInsight').textContent=m.insight;
+  $('providerChartTitle').textContent=meta.title;
+  drawChart('providerSvg',['Qwen 1.5B (Local)','GPT-4.1 Nano','Gemini 2.5 Flash-Lite'],meta.vals,'#167c68',meta.digits,order.indexOf(key));
+}
+$('providerPick').onchange=updateProvider;$('providerMetric').onchange=updateProvider;
+updateProvider();
+</script>
+</body>
+</html>

@@ -1,0 +1,806 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#fffef9">
+<meta name="description" content="Harness Lab Milestone 1 (P0–P4) technical case study: a model-agnostic AI agent harness spanning Deep Agents runtime tracing, Model Gateway routing, FastAPI HTTP foundation, SQLite persistence, and model-aware Context Management.">
+<title>Harness Lab — Milestone 1 Technical Showcase (P0–P4)</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Architects+Daughter&family=Kalam:wght@300;400;700&family=DM+Mono:wght@400;500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+
+<header class="topbar">
+  <div class="wrap nav">
+    <a class="brand" href="#top">
+      <span class="brandmark">M1</span>
+      <span>HARNESS LAB</span>
+      <span class="brand-sub">/ MILESTONE 1 · P0–P4 (25%)</span>
+    </a>
+    <nav class="navlinks" aria-label="Primary sections">
+      <a href="#problem">Problem</a>
+      <a href="#layers">8 Layers</a>
+      <a href="#journey">Journey P0–P4</a>
+      <a href="#architecture">Architecture</a>
+      <a href="#validation">Evidence</a>
+      <a href="#roadmap">Roadmap</a>
+      <a href="../index.html">Median One ↗</a>
+    </nav>
+  </div>
+</header>
+
+<main id="top">
+  <!-- =======================================================================
+       HERO
+       ======================================================================= -->
+  <section class="hero">
+    <div class="wrap">
+      <div class="hero-grid">
+        <div>
+          <div class="eyebrow">TECHNICAL CASE STUDY · MILESTONE 1 COMPLETE · P0 THROUGH P4 (25%)</div>
+          <h1>A model-agnostic <span>AI harness</span><br>built from first principles.</h1>
+          <p class="lead">
+            <strong>Harness Lab</strong> isolates user experience, HTTP service contracts, conversation state, context budgeting, and routing policy from whichever model backend runs beneath. Across checkpoints <code>P0</code> to <code>P4</code>, we moved from a single local vLLM tool call to an observable, multi-provider, restart-safe conversational API with deterministic context window management.
+          </p>
+          <div class="progress-track" aria-label="20-checkpoint roadmap progress: 25 percent complete">
+            <div class="progress-fill"></div>
+          </div>
+          <div class="mono" style="font-size:11.5px;color:var(--muted)">
+            MILESTONE 1 OF 4 · 5 / 20 CHECKPOINTS COMPLETE · TAGS <code>p0-complete</code> → <code>p4-complete</code>
+          </div>
+          <div class="hero-actions">
+            <a class="btn" href="#architecture">EXPLORE INTERACTIVE ARCHITECTURE ↓</a>
+            <a class="btn secondary" href="#journey">READ P0–P4 ENGINEERING LOG</a>
+            <a class="btn secondary" href="https://github.com/AbhayankarBellur/harness" target="_blank" rel="noopener noreferrer">GITHUB REPOSITORY ↗</a>
+          </div>
+        </div>
+
+        <aside class="profile" aria-label="Milestone 1 system profile">
+          <div class="profile-head">
+            <span>SYSTEM SPEC</span>
+            <span>COMMITTED · 25% COMPLETE</span>
+          </div>
+          <div class="spec"><span>Orchestration Runtime</span><b>Deep Agents + LangGraph</b></div>
+          <div class="spec"><span>Model Backends</span><b>Local vLLM &amp; OpenRouter</b></div>
+          <div class="spec"><span>Primary Local Model</span><b>Qwen2.5-1.5B-Instruct-AWQ (4k)</b></div>
+          <div class="spec"><span>Gateway Routing</span><b>Deterministic · Semantic · Hybrid</b></div>
+          <div class="spec"><span>HTTP Surface</span><b>FastAPI + Uvicorn + Pydantic</b></div>
+          <div class="spec"><span>Persistence</span><b>SQLite + SQLAlchemy 2.x + Alembic</b></div>
+          <div class="spec"><span>Context Engineering</span><b>TokenEstimator + Pair Selection</b></div>
+          <div class="spec"><span>Offline Verification</span><b>61 passed (1 live deselected)</b></div>
+        </aside>
+      </div>
+
+      <div class="stats">
+        <div class="stat">
+          <strong>61 / 61</strong>
+          <span>OFFLINE PYTEST CASES GREEN AT P4</span>
+        </div>
+        <div class="stat">
+          <strong>3 MODELS</strong>
+          <span>END-TO-END TOOL EXECUTION VERIFIED</span>
+        </div>
+        <div class="stat">
+          <strong>6 → 4 MSGS</strong>
+          <span>LIVE CONTEXT PRUNING (CONV-0FD754265B2E)</span>
+        </div>
+        <div class="stat">
+          <strong>93.75%</strong>
+          <span>INPUT BUDGET USED (3,360 / 3,584 TOKENS)</span>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- =======================================================================
+       SECTION A: INTRODUCTION — THE ORIGINAL PROBLEM
+       ======================================================================= -->
+  <section class="section" id="problem">
+    <div class="wrap">
+      <div class="section-head">
+        <div>
+          <div class="eyebrow">A / THE ORIGINAL PROBLEM</div>
+          <h2>Decouple the assistant experience from any single model or runtime.</h2>
+        </div>
+        <p>Most early AI prototypes wire prompts, SDK calls, tool schemas, and state straight into app handlers. Changing a model breaks the application. Harness Lab separates those concerns at clean Python and HTTP seams.</p>
+      </div>
+
+      <div class="grid3">
+        <article class="card">
+          <span class="pill">1 · Assistant Interface</span>
+          <h3>Stable Client Contract</h3>
+          <p>Clients speak to a provider-independent HTTP API (<code>POST /v1/agent/run</code> and <code>/v1/conversations/*</code>). A caller asks for a capability or strategy — never hardcoding an OpenAI client, OpenRouter header, or vLLM base URL in user-facing flows.</p>
+        </article>
+        <article class="card">
+          <span class="pill">2 · Harness &amp; Orchestration</span>
+          <h3>Lifecycle, State &amp; Budgeting</h3>
+          <p>Owned entirely inside our repository modules (<code>api/</code>, <code>db/</code>, <code>context/</code>, <code>gateway/</code>, <code>runtime/deep-agents/</code>). Responsible for locking, turn ordering, token budgets, hard routing constraints, timeouts, and secret redaction.</p>
+        </article>
+        <article class="card">
+          <span class="pill">3 · Model Providers</span>
+          <h3>Swappable Inference Backends</h3>
+          <p>Local WSL2 vLLM (<code>Qwen2.5-1.5B-Instruct-AWQ</code>) and cloud OpenRouter endpoints sit behind <code>BaseModelProvider</code>. Switching between local 4,096-token inference and 1M-token cloud models happens through registry metadata and configuration.</p>
+        </article>
+      </div>
+
+      <div class="callout blue" style="margin-top:18px">
+        <strong>Why keep upstream libraries untouched?</strong> Deep Agents (<code>deepagents>=0.7.48</code>) and LangGraph handle graph execution and built-in agent tooling, while our adapter layer wraps <code>create_deep_agent(model=...)</code> via injection and callbacks. Upgrading Deep Agents never requires forking the framework.
+      </div>
+    </div>
+  </section>
+
+  <!-- =======================================================================
+       SECTION B: EIGHT-LAYER CONCEPTUAL ARCHITECTURE
+       ======================================================================= -->
+  <section class="section" id="layers">
+    <div class="wrap">
+      <div class="section-head">
+        <div>
+          <div class="eyebrow">B / CONCEPTUAL ARCHITECTURE (8 LAYERS)</div>
+          <h2>Target assistant stack vs. what P0–P4 implements today.</h2>
+        </div>
+        <p>Before building checkpoints, we decomposed a full ChatGPT-like assistant system into eight distinct engineering layers. Milestone 1 intentionally lays concrete vertical slices across five of those layers while leaving memory, auth, sandboxes, and full UI for P5–P19.</p>
+      </div>
+
+      <div class="callout warning">
+        <strong>Scope Disclaimer:</strong> This 8-layer model is our conceptual decomposition of an assistant system for organizing Harness Lab checkpoints — it is <em>not</em> a claim about OpenAI's proprietary internal architecture.
+      </div>
+
+      <div class="filter-bar" role="group" aria-label="Filter 8 conceptual layers by implementation state">
+        <button class="filter-btn active" type="button" data-filter="all">Show All 8 Layers</button>
+        <button class="filter-btn" type="button" data-filter="implemented">Touched in P0–P4 (5 Layers)</button>
+        <button class="filter-btn" type="button" data-filter="future">Deferred to P5–P19 (3 Untouched + Extensions)</button>
+      </div>
+
+      <div class="layers-grid">
+        <article class="layer-card is-future" data-state="future">
+          <div class="layer-top">
+            <span class="layer-num">LAYER 01 · USER EXPERIENCE</span>
+            <span class="pill future">Deferred (P5–P19)</span>
+          </div>
+          <h3>User Experience</h3>
+          <p>Interactive web chat UI, streaming SSE/WebSocket tokens, artifact rendering, and multi-session workspace navigation.</p>
+          <div class="layer-meta">
+            <strong>P0–P4 Reality:</strong> No chat frontend or streaming yet. P2/P3 expose synchronous JSON REST endpoints plus Swagger UI (<code>/docs</code>) and an HTML trace page for debugging.
+          </div>
+        </article>
+
+        <article class="layer-card is-future" data-state="future">
+          <div class="layer-top">
+            <span class="layer-num">LAYER 02 · IDENTITY &amp; ACCESS</span>
+            <span class="pill future">Deferred (P5–P19)</span>
+          </div>
+          <h3>Identity and Access</h3>
+          <p>User accounts, JWT/OAuth sessions, multi-tenant isolation, RBAC policies, and per-user quota attribution.</p>
+          <div class="layer-meta">
+            <strong>P0–P4 Reality:</strong> Intentionally omitted in P2/P3. Conversations use opaque IDs without user ownership or API authentication middleware yet.
+          </div>
+        </article>
+
+        <article class="layer-card is-implemented" data-state="implemented">
+          <div class="layer-top">
+            <span class="layer-num">LAYER 03 · CONTEXT &amp; MEMORY</span>
+            <span class="pill partial">P4 Foundation Complete</span>
+          </div>
+          <h3>Context and Memory</h3>
+          <p>Short-term sliding window assembly, token estimation, system/tool reservation, coherent turn selection, long-term memory, and RAG.</p>
+          <div class="layer-meta">
+            <strong>Implemented in P4:</strong> <code>TokenEstimator</code> + <code>ContextManager</code> compute model-aware budgets and select chronological coherent pairs. Long-term memory, summarization, and vector RAG remain future (P5–P9).
+          </div>
+        </article>
+
+        <article class="layer-card is-implemented" data-state="implemented">
+          <div class="layer-top">
+            <span class="layer-num">LAYER 04 · ORCHESTRATION &amp; PLANNING</span>
+            <span class="pill done">P0 + P2 Core Complete</span>
+          </div>
+          <h3>Orchestration and Planning</h3>
+          <p>Request lifecycle coordination, multi-step agent loop, tool-call dispatch, async worker isolation, and timeout handling.</p>
+          <div class="layer-meta">
+            <strong>Implemented in P0–P2:</strong> <code>runtime/deep-agents/</code> wraps <code>create_deep_agent</code> + LangGraph; <code>api/service.py</code> orchestrates FastAPI worker-thread execution (<code>asyncio.to_thread</code>) and request correlation.
+          </div>
+        </article>
+
+        <article class="layer-card is-implemented" data-state="implemented">
+          <div class="layer-top">
+            <span class="layer-num">LAYER 05 · MODEL INFERENCE &amp; ROUTING</span>
+            <span class="pill done">P1 Gateway Complete</span>
+          </div>
+          <h3>Model Inference and Routing</h3>
+          <p>Provider abstraction, model metadata registry, deterministic/semantic/hybrid routing, budget tracking, and health tracking.</p>
+          <div class="layer-meta">
+            <strong>Implemented in P1:</strong> <code>gateway/</code> connects local vLLM and OpenRouter via <code>BaseModelProvider</code>, <code>ModelRegistry</code>, three routers, and <code>GenerationBudget</code>. Distributed load balancing is out of scope.
+          </div>
+        </article>
+
+        <article class="layer-card is-implemented" data-state="implemented">
+          <div class="layer-top">
+            <span class="layer-num">LAYER 06 · TOOLS, CONNECTORS &amp; MCP</span>
+            <span class="pill partial">Seed Tool Only (P0)</span>
+          </div>
+          <h3>Tools, Connectors and MCP</h3>
+          <p>Typed Python tools, external SaaS connectors, Model Context Protocol (MCP) clients/servers, and schema overhead accounting.</p>
+          <div class="layer-meta">
+            <strong>Implemented in P0 (+ P4 accounting):</strong> Deterministic <code>calculate_total</code> tool with Decimal precision; P4 accounts for its 32-token schema plus Deep Agents' 2,900-token built-in tool overhead. MCP &amp; third-party connectors wait for later milestones.
+          </div>
+        </article>
+
+        <article class="layer-card is-future" data-state="future">
+          <div class="layer-top">
+            <span class="layer-num">LAYER 07 · EXECUTION &amp; ASSETS</span>
+            <span class="pill future">Deferred (P10–P14)</span>
+          </div>
+          <h3>Execution and Assets</h3>
+          <p>Isolated code sandboxes, containerized tool runners, generated file/artifact storage, and background long-running workers.</p>
+          <div class="layer-meta">
+            <strong>P0–P4 Reality:</strong> Tools currently run in-process within Python. Dedicated sandboxes, asset stores, and async job queues belong to P10–P14.
+          </div>
+        </article>
+
+        <article class="layer-card is-implemented" data-state="implemented">
+          <div class="layer-top">
+            <span class="layer-num">LAYER 08 · PERSISTENCE, SAFETY &amp; GOVERNANCE</span>
+            <span class="pill partial">P0/P1/P3 Foundations</span>
+          </div>
+          <h3>Persistence, Safety and Governance</h3>
+          <p>Durable conversation history, concurrency control, trace observability, credential redaction, evals, and policy guardrails.</p>
+          <div class="layer-meta">
+            <strong>Implemented in P0–P3:</strong> SQLite + SQLAlchemy 2.x + Alembic migrations (<code>db/</code>), <code>ConversationLockManager</code>, <code>LifecycleTraceCallback</code>, error mapping, and <code>redact_secrets()</code>. Policy guardrails &amp; full eval suites arrive in P10–P19.
+          </div>
+        </article>
+      </div>
+    </div>
+  </section>
+
+  <!-- =======================================================================
+       SECTION C: ENGINEERING JOURNEY — P0 TO P4
+       ======================================================================= -->
+  <section class="section" id="journey">
+    <div class="wrap">
+      <div class="section-head">
+        <div>
+          <div class="eyebrow">C / ENGINEERING JOURNEY (P0 → P4)</div>
+          <h2>Five checkpoints from bare tool call to context-aware server.</h2>
+        </div>
+        <p>Each stage solved a real operational failure discovered in the previous step — from vLLM Hermes parser issues in P0 to silent Deep Agents system-prompt token inflation uncovered during live P4 testing.</p>
+      </div>
+
+      <div class="steps">
+        <!-- P0 -->
+        <details class="stage" open>
+          <summary>
+            <span class="stage-no">P0</span>
+            <span>
+              <span class="stage-title">First Working Agent &amp; Execution Lifecycle Tracing</span>
+              <span class="stage-sub">runtime/deep-agents/ · examples/ · Local WSL vLLM (Qwen2.5-1.5B-Instruct-AWQ) · tag p0-complete</span>
+            </span>
+            <span class="stage-tag">21 UNIT + 1 LIVE TRACE PASSED</span>
+          </summary>
+          <div class="stage-body">
+            <p>Originally scoped against OpenRouter, P0 pivoted to a local WSL2 vLLM server serving <code>Qwen/Qwen2.5-1.5B-Instruct-AWQ</code> on <code>http://localhost:8000/v1</code> after isolating provider configuration behind <code>HARNESS_MODEL_*</code> environment variables.</p>
+            <div class="stage-5part">
+              <div class="part-box">
+                <h4>1 · Engineering Problem</h4>
+                <p>Verify an agent actually invokes a deterministic Python calculation tool (<code>calculate_total</code>) via LangGraph rather than hallucinating arithmetic, and make every hidden boundary (model call #1 → tool decision → Python tool run → state append → model call #2) observable.</p>
+              </div>
+              <div class="part-box">
+                <h4>2 · Implementation</h4>
+                <ul>
+                  <li><code>runtime/deep-agents/config.py</code>: loads <code>HARNESS_MODEL_BASE_URL</code>, <code>HARNESS_MODEL_NAME</code>, <code>HARNESS_MODEL_API_KEY</code> and creates <code>ChatOpenAI</code> (<code>temperature=0</code>) with secret redaction.</li>
+                  <li><code>runtime/deep-agents/adapter.py</code>: wraps <code>create_deep_agent(model=..., tools=...)</code> cleanly inside <code>create_runtime_agent()</code> and <code>execute_task()</code>.</li>
+                  <li><code>runtime/deep-agents/tools.py</code>: exact <code>Decimal</code> multiplication in <code>calculate_total(unit_price, quantity)</code>.</li>
+                  <li><code>runtime/deep-agents/tracing.py</code>: <code>LifecycleTraceCallback</code> capturing 12 ordered events into <code>ExecutionTrace</code> and exporting <code>docs/P0_EXECUTION_TRACE.html</code>.</li>
+                </ul>
+              </div>
+              <div class="part-box">
+                <h4>3 · Why Selected</h4>
+                <p>Injecting a configured <code>BaseChatModel</code> into unmodified Deep Agents keeps model configuration swappable, while LangGraph callbacks separate <code>model_decision</code> (<code>tool_call_decision_detected</code>) from actual Python execution so traces cannot be forged from final text.</p>
+              </div>
+              <div class="part-box">
+                <h4>4 · Connection to Overall Harness</h4>
+                <p>Forms the immutable inner execution engine invoked by the P1 Model Gateway, wrapped by P2 FastAPI worker threads, and fed history by P3/P4.</p>
+              </div>
+              <div class="part-box full">
+                <h4>5 · How Validated</h4>
+                <p><strong>19 + 21 deterministic unit tests</strong> verified config validation, empty/secret error redaction, Decimal precision, tool registration, and callback event order. <strong>Live Qwen runs</strong> solved <code>250 × 12 = 3000</code> after configuring vLLM with <code>--enable-auto-tool-choice --tool-call-parser hermes</code> and <code>--max-model-len 4096</code> (required because Deep Agents sends ~2,854 input tokens per call): live trace completed in <strong>2,930.55 ms</strong> (model #1: <code>2,663.02 ms</code>, Python tool: <code>0.33 ms</code>, model #2: <code>253.26 ms</code>).</p>
+              </div>
+            </div>
+          </div>
+        </details>
+
+        <!-- P1 -->
+        <details class="stage">
+          <summary>
+            <span class="stage-no">P1</span>
+            <span>
+              <span class="stage-title">Model-Agnostic Gateway &amp; Multi-Strategy Routing</span>
+              <span class="stage-sub">gateway/ (registry, providers, routing, observability, errors, gateway) · tag p1-complete</span>
+            </span>
+            <span class="stage-tag">34 UNIT + 3 MODELS VALIDATED</span>
+          </summary>
+          <div class="stage-body">
+            <p>Decoupled the Deep Agents runtime from any single endpoint by placing a Model Gateway between callers and inference providers, governed by a strict 10-call live validation budget.</p>
+            <div class="stage-5part">
+              <div class="part-box">
+                <h4>1 · Engineering Problem</h4>
+                <p>If an assistant depends on one model or hardcodes OpenRouter vs. vLLM checks inside agent logic, model upgrades and cost/capability routing fail. Furthermore, semantic classifiers must never route a tool-required task onto an unhealthy or incompatible model.</p>
+              </div>
+              <div class="part-box">
+                <h4>2 · Implementation</h4>
+                <ul>
+                  <li><code>gateway/providers.py</code>: <code>BaseModelProvider</code> with <code>LocalVLLMProvider</code> and <code>OpenRouterProvider</code>.</li>
+                  <li><code>gateway/registry.py</code>: <code>ModelRegistry</code> &amp; <code>ModelSpec</code> tracking context window, verified tool-calling status, pricing, health, and timeouts.</li>
+                  <li><code>gateway/routing.py</code>: <code>DeterministicRouter</code> (rule scoring), <code>SemanticRouter</code> (local Qwen structured JSON classifier with schema checks), and <code>HybridRouter</code> (semantic preference constrained by deterministic hard filters).</li>
+                  <li><code>gateway/errors.py</code> &amp; <code>observability.py</code>: typed error taxonomy (<code>timeout</code>, <code>rate_limit</code>, <code>authentication</code>, <code>connection</code>, <code>server_error</code>) and <code>GenerationBudget</code>.</li>
+                </ul>
+              </div>
+              <div class="part-box">
+                <h4>3 · Why Selected</h4>
+                <p>Hybrid routing gives natural-language task nuance without sacrificing hard engineering guarantees: unavailable, over-budget, small-context, or non-tool-capable models are eliminated deterministically before semantic preference applies.</p>
+              </div>
+              <div class="part-box">
+                <h4>4 · Connection to Overall Harness</h4>
+                <p>Becomes the central routing and provider-execution facade. In P4, <code>ModelGateway</code> gained <code>resolve_decision()</code> so routing and context assembly cooperate cleanly.</p>
+              </div>
+              <div class="part-box full">
+                <h4>5 · How Validated</h4>
+                <p><strong>34 offline tests</strong> passed using mocked adapters/responses (plus all P0 tests). Live validation spent <strong>7 of 10 allowed functional calls</strong>: verified full <code>calculate_total</code> tool execution across <code>local-vllm/qwen2.5-1.5b-awq</code> (Hybrid, <code>616.19 ms</code> across 3 calls), <code>openrouter/gpt-4.1-nano</code> (<code>4,537.41 ms</code>, <code>4,388</code> tok), and <code>openrouter/gemini-2.5-flash-lite</code> (<code>2,259.37 ms</code>, <code>5,140</code> tok), while cleanly catching HTTP <code>429</code> on free Gemma endpoints and HTTP <code>402</code> before bounding <code>max_tokens=1024</code>.</p>
+              </div>
+            </div>
+          </div>
+        </details>
+
+        <!-- P2 -->
+        <details class="stage">
+          <summary>
+            <span class="stage-no">P2</span>
+            <span>
+              <span class="stage-title">FastAPI HTTP Foundation &amp; Non-Blocking Timeout Boundary</span>
+              <span class="stage-sub">api/ (app, routes, schemas, service, errors, config) · tag p2-complete</span>
+            </span>
+            <span class="stage-tag">47 TESTS (POST-AUDIT) + LIVE E2E</span>
+          </summary>
+          <div class="stage-body">
+            <p>Exposed the P1 Gateway behind an HTTP/JSON REST boundary without duplicating routing or orchestration code inside FastAPI handlers.</p>
+            <div class="stage-5part">
+              <div class="part-box">
+                <h4>1 · Engineering Problem</h4>
+                <p>A FastAPI server cannot invoke synchronous LangGraph/ChatOpenAI calls directly on the asyncio event loop (doing so freezes concurrent health checks and requests), nor can it leak internal tracebacks or API keys when providers fail.</p>
+              </div>
+              <div class="part-box">
+                <h4>2 · Implementation</h4>
+                <ul>
+                  <li><code>api/routes.py</code>: <code>GET /health</code> (process liveness), <code>GET /health/ready</code> (gateway &amp; provider checks with zero LLM generation calls), and <code>POST /v1/agent/run</code>.</li>
+                  <li><code>api/service.py</code>: dispatches synchronous <code>ModelGateway.run_agent()</code> inside <code>asyncio.to_thread(...)</code> wrapped by <code>asyncio.wait_for(..., timeout=api_timeout_seconds)</code>.</li>
+                  <li><code>api/errors.py</code> &amp; <code>schemas.py</code>: Pydantic <code>422</code> validation, <code>X-Request-ID</code> middleware, structured JSON logs, and safe HTTP mapping (<code>503</code> no eligible model, <code>504</code> timeout, <code>502</code> upstream failure).</li>
+                </ul>
+              </div>
+              <div class="part-box">
+                <h4>3 · Why Selected</h4>
+                <p><code>asyncio.to_thread</code> keeps the async FastAPI event loop responsive to <code>/health</code> and concurrent callers while preserving the synchronous LangGraph execution contract. Returning <code>504</code> on <code>asyncio.wait_for</code> protects HTTP callers immediately while provider socket timeouts bound worker-thread lifetime.</p>
+              </div>
+              <div class="part-box">
+                <h4>4 · Connection to Overall Harness</h4>
+                <p>Established the service layer (<code>AgentAPIService</code>) and OpenAPI contract that P3 extended with <code>/v1/conversations</code> and P4 enriched with <code>metadata.context</code>.</p>
+              </div>
+              <div class="part-box full">
+                <h4>5 · How Validated</h4>
+                <p><strong>47 offline tests</strong> passed after the P2 timeout/routing audit — verifying that slow synchronous gateway calls do not stall <code>/health</code>, timeouts return sanitized <code>504</code> JSON, all 3 routing strategies propagate cleanly, and secrets never appear in errors. Live local Uvicorn validation completed <code>/health</code> (<code>0.4 ms</code>), <code>/health/ready</code> (<code>3,431.24 ms</code>), and <code>POST /v1/agent/run</code> returning <code>$3000</code> in <code>3,075.28 ms</code>.</p>
+              </div>
+            </div>
+          </div>
+        </details>
+
+        <!-- P3 -->
+        <details class="stage">
+          <summary>
+            <span class="stage-no">P3</span>
+            <span>
+              <span class="stage-title">Persistent Multi-Turn Conversation Management</span>
+              <span class="stage-sub">db/ (models, session, repository) · migrations/versions/0001 · tag p3-complete</span>
+            </span>
+            <span class="stage-tag">54 TESTS + RESTART PERSISTENCE</span>
+          </summary>
+          <div class="stage-body">
+            <p>Replaced single-shot requests with durable conversation threads backed by SQLite, SQLAlchemy 2.x, Alembic migrations, and per-conversation locking.</p>
+            <div class="stage-5part">
+              <div class="part-box">
+                <h4>1 · Engineering Problem</h4>
+                <p>Without persistence, multi-turn follow-ups like <em>"What if the quantity becomes 20?"</em> fail after a server restart, concurrent posts to one thread can race on ordering, and failed turns risk corrupting future prompts.</p>
+              </div>
+              <div class="part-box">
+                <h4>2 · Implementation</h4>
+                <ul>
+                  <li><code>db/models.py</code> &amp; <code>migrations/</code>: <code>ConversationORM</code> + <code>MessageORM</code> with foreign keys, indexes, and <code>UniqueConstraint("conversation_id", "sequence_number")</code> managed via Alembic <code>0001_initial_conversations</code>.</li>
+                  <li><code>db/repository.py</code>: <code>ConversationRepository</code> behind clean DTOs (ready for PostgreSQL) plus <code>ConversationLockManager</code> (per-conversation threading locks).</li>
+                  <li><code>api/routes.py</code>: <code>POST /v1/conversations</code>, <code>GET /v1/conversations</code> (paginated, recent-first), <code>GET /v1/conversations/{id}</code>, <code>GET .../messages</code>, and <code>POST .../messages</code>.</li>
+                </ul>
+              </div>
+              <div class="part-box">
+                <h4>3 · Why Selected</h4>
+                <p>Persisting the incoming user message first with an explicit monotonic <code>sequence_number</code> ensures earlier history survives upstream failures; failed turns are stored with <code>status="failed"</code> and filtered out during history reconstruction so partial errors never poison context.</p>
+              </div>
+              <div class="part-box">
+                <h4>4 · Connection to Overall Harness</h4>
+                <p>Feeds chronological completed messages into Deep Agents via <code>ModelGateway.run_agent(..., conversation_history=...)</code> and supplies raw turn history for P4's Context Manager.</p>
+              </div>
+              <div class="part-box full">
+                <h4>5 · How Validated</h4>
+                <p><strong>54 offline tests</strong> verified CRUD, pagination, isolation, archived rejections, concurrency serialization, failure preservation, and persistence across app rebuilds. <strong>Live Qwen test</strong> (<code>conv-7e1535597135</code>): Turn 1 <code>12 × 250 → $3000</code> (<code>2,910.63 ms</code>), Turn 2 <code>"What if the quantity becomes 20?" → $5000</code> (<code>583.01 ms</code>), followed by full Uvicorn shutdown/restart confirming all 4 messages persisted intact.</p>
+              </div>
+            </div>
+          </div>
+        </details>
+
+        <!-- P4 -->
+        <details class="stage" open>
+          <summary>
+            <span class="stage-no">P4</span>
+            <span>
+              <span class="stage-title">Model-Aware Initial Context Management</span>
+              <span class="stage-sub">context/ (estimator.py, manager.py) · Two-Step Routing &amp; Assembly · tag p4-complete</span>
+            </span>
+            <span class="stage-tag">61 TESTS + LIVE PRUNING 6→4 MSGS</span>
+          </summary>
+          <div class="stage-body">
+            <p>Added deterministic, model-specific token budgeting and coherent history pruning between persistent SQLite storage and Deep Agents execution.</p>
+            <div class="stage-5part">
+              <div class="part-box">
+                <h4>1 · Engineering Problem</h4>
+                <p>P3's fixed message-count limit didn't know whether the target model had a <code>4,096</code>-token local window or a <code>1,048,576</code>-token cloud window — and during live Qwen testing we discovered Deep Agents injects ~<strong>2,900</strong> built-in system/tool-schema tokens per turn, causing HTTP <code>400</code> overflows at Turn 4 if unaccounted for.</p>
+              </div>
+              <div class="part-box">
+                <h4>2 · Implementation</h4>
+                <ul>
+                  <li><code>context/estimator.py</code>: <code>TokenEstimator</code> (<code>tiktoken</code> <code>cl100k_base</code> / <code>o200k_base</code> with conservative <code>chars / 3.5</code> fallback) scoring messages and tool schemas.</li>
+                  <li><code>context/manager.py</code>: <code>ContextManager</code> reserving <code>reserved_output_tokens</code>, safety margin, system prompt, current input, custom tool schemas, and <code>DEFAULT_DEEP_AGENTS_BUILTIN_TOOL_OVERHEAD_TOKENS = 2900</code> before selecting recent coherent <code>(user, assistant)</code> pairs chronologically.</li>
+                  <li>Two-step coordination in <code>api/service.py</code>: (1) <code>gateway.resolve_decision()</code> selects the model → (2) <code>context_manager.assemble()</code> budgets against that <code>ModelSpec.context_window</code> → (3) <code>gateway.run_agent(decision=..., selected_history=...)</code> executes.</li>
+                </ul>
+              </div>
+              <div class="part-box">
+                <h4>3 · Why Selected</h4>
+                <p>Resolving the model <em>before</em> slicing history prevents optimizing context for the wrong window size. Dropping oldest turns only as coherent <code>(user, assistant)</code> pairs preserves conversational integrity while recording exact exclusions inside privacy-safe <code>metadata.context</code>.</p>
+              </div>
+              <div class="part-box">
+                <h4>4 · Connection to Overall Harness</h4>
+                <p>Completes Milestone 1 (25%): P0–P4 now form a closed, inspectable loop from client HTTP JSON → DB → Gateway → Context Manager → Deep Agents → Provider.</p>
+              </div>
+              <div class="part-box full">
+                <h4>5 · How Validated</h4>
+                <p><strong>61 offline tests</strong> (all P0–P4 suites) passed in <code>5.36s</code>. <strong>Live Qwen multi-turn validation</strong> (<code>conv-0fd754265b2e</code>, <code>4,096</code> window): Turn 4 received <strong>6</strong> available history messages, selected <strong>4</strong> recent messages, excluded the oldest <strong>2</strong> Turn-1 messages (<code>exceeds_token_budget</code>), recorded <strong>3,360 / 3,584</strong> effective input tokens (<strong>93.75%</strong> utilization), and still computed <code>$5000</code> using Turn 2 context.</p>
+              </div>
+            </div>
+          </div>
+        </details>
+      </div>
+    </div>
+  </section>
+
+  <!-- =======================================================================
+       SECTION D: INTERACTIVE ARCHITECTURE DIAGRAM
+       ======================================================================= -->
+  <section class="section" id="architecture">
+    <div class="wrap">
+      <div class="section-head">
+        <div>
+          <div class="eyebrow">D / INTERACTIVE ARCHITECTURE</div>
+          <h2>End-to-end request, locking, budgeting &amp; execution flow.</h2>
+        </div>
+        <p>Pan by dragging, zoom with buttons or mouse wheel, and click any node (or component chip below) to inspect the exact repository files, classes, and boundary contracts implemented through P4.</p>
+      </div>
+
+      <div class="diagram-card">
+        <div class="diagram-head">
+          <span class="diagram-title">P0–P4 Live Request Architecture (Two-Step Gateway + Context Assembly)</span>
+          <div class="diagram-controls">
+            <button class="diagram-btn" id="zoomOutBtn" type="button" aria-label="Zoom out diagram">−</button>
+            <span class="mono" id="zoomPct" style="font-size:12px;min-width:44px;text-align:center">100%</span>
+            <button class="diagram-btn" id="zoomInBtn" type="button" aria-label="Zoom in diagram">+</button>
+            <button class="diagram-btn" id="zoomResetBtn" type="button">Reset View</button>
+          </div>
+        </div>
+
+        <div class="mermaid" id="archDiagram">
+flowchart LR
+  Client["Client\nHTTP JSON Caller"] --> FastAPI["FastAPI Layer (P2)\napi/app.py · routes · errors"]
+  FastAPI -->|"asyncio.to_thread +\nwait_for timeout"| Service["AgentAPIService +\nConversationLockManager (P3)"]
+  Service <-->|"Load / Persist msgs\nSQLAlchemy + Alembic"| SQLiteDB[("SQLite DB (P3)\nconversations & messages")]
+  Service -->|"Step 1: resolve_decision()"| GatewayStep1["Model Gateway Step 1 (P1)\nRouters + ModelRegistry"]
+  GatewayStep1 -->|"Selected ModelSpec"| ContextMgr["Context Manager (P4)\nTokenEstimator + Pair Selection"]
+  ContextMgr -->|"Step 3: Selected History +\nContextAssembly metadata"| DeepAgents["Deep Agents / LangGraph (P0)\nadapter.py + LifecycleTraceCallback"]
+  DeepAgents <-->|"Tool call decision &\nDecimal execution"| Tools["Python Tools (P0)\ncalculate_total()"]
+  DeepAgents <-->|"ChatOpenAI\nOpenAI-compatible API"| Providers["Model Providers (P0/P1)\nLocal vLLM Qwen | OpenRouter"]
+        </div>
+
+        <div class="diagram-note">
+          Tip: Click any diagram box or select a component below to inspect files, symbols, and interface boundaries.
+        </div>
+
+        <div class="node-chip-bar" role="group" aria-label="Select architecture component to inspect">
+          <button class="node-chip" type="button" data-node="Client">Client</button>
+          <button class="node-chip" type="button" data-node="FastAPI">FastAPI (P2)</button>
+          <button class="node-chip" type="button" data-node="Service">Conversation Service (P3)</button>
+          <button class="node-chip" type="button" data-node="SQLiteDB">SQLite + Alembic (P3)</button>
+          <button class="node-chip active" type="button" data-node="GatewayStep1">Model Gateway (P1)</button>
+          <button class="node-chip" type="button" data-node="ContextMgr">Context Manager (P4)</button>
+          <button class="node-chip" type="button" data-node="DeepAgents">Deep Agents + Tracing (P0)</button>
+          <button class="node-chip" type="button" data-node="Tools">Python Tooling (P0)</button>
+          <button class="node-chip" type="button" data-node="Providers">Providers: vLLM &amp; OpenRouter</button>
+        </div>
+
+        <div class="node-inspector" id="nodeInspector" aria-live="polite"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- =======================================================================
+       SECTION E: VALIDATION & EVIDENCE
+       ======================================================================= -->
+  <section class="section" id="validation">
+    <div class="wrap">
+      <div class="section-head">
+        <div>
+          <div class="eyebrow">E / VALIDATION &amp; EVIDENCE</div>
+          <h2>Measured proof across offline suites and live local/cloud runs.</h2>
+        </div>
+        <p>Every milestone was gated on automated unit tests without live API spend, paired with minimal live runs proving real tool calls, restart durability, and token-budget pruning.</p>
+      </div>
+
+      <div class="table-wrap">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>Validation Check</th>
+              <th>Scope &amp; Evidence</th>
+              <th>Observed Numbers</th>
+              <th>What It Proves</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>Complete Offline Suite (P4)</strong></td>
+              <td><code>pytest -v</code> across P0–P4 suites (<code>tests/test_runtime_unit.py</code>, <code>test_gateway_unit.py</code>, <code>test_api_unit.py</code>, <code>test_conversations_unit.py</code>, <code>test_context_unit.py</code>); 1 live integration test deselected</td>
+              <td><code>61 passed, 1 deselected in 5.36s</code></td>
+              <td>Runtime contracts, gateway routers, FastAPI thread isolation/timeouts, SQLite transactions/locking, and context budgeting hold deterministically with zero external calls.</td>
+            </tr>
+            <tr>
+              <td><strong>Multi-Provider Tool Validation (P1)</strong></td>
+              <td>Same Deep Agents + <code>calculate_total</code> flow executed across local vLLM and shortlisted OpenRouter models within the 10-call ceiling</td>
+              <td><code>3</code> models validated (`local-vllm/qwen2.5-1.5b-awq`, `gpt-4.1-nano`, `gemini-2.5-flash-lite`); <code>7 / 10</code> calls spent</td>
+              <td>Gateway swaps local and remote providers seamlessly; errors like Gemma free-tier HTTP <code>429</code> and HTTP <code>402</code> are classified explicitly without silent switching.</td>
+            </tr>
+            <tr>
+              <td><strong>Multi-Turn &amp; Restart Durability (P3)</strong></td>
+              <td>Local Qwen conversation <code>conv-7e1535597135</code> across two turns plus full Uvicorn process restart</td>
+              <td>Turn 1: <code>2,910.63 ms</code> (<code>$3000</code>); Turn 2: <code>583.01 ms</code> (<code>$5000</code>); <code>4</code> messages reloaded post-restart</td>
+              <td>Subsequent HTTP requests reconstruct completed context reliably, failed turns do not corrupt history, and SQLite + Alembic state survives server restarts.</td>
+            </tr>
+            <tr>
+              <td><strong>Live Context Selection (P4)</strong></td>
+              <td>Local Qwen <code>conv-0fd754265b2e</code> Turn 4 triggering budget pruning against <code>4,096</code>-token window (<code>3,584</code> effective input cap)</td>
+              <td><code>6</code> available → <code>4</code> selected (<code>2</code> Turn-1 messages excluded: <code>exceeds_token_budget</code>); <code>3,360 / 3,584</code> (<code>93.75%</code>)</td>
+              <td>Model-aware budgeting prevents context overflow by accounting for the 2,900-token Deep Agents overhead and pruning oldest coherent pairs explicitly.</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <!-- Interactive Context Budget Simulator -->
+      <div class="chart-panel" style="margin-top:26px">
+        <div style="display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:10px;margin-bottom:14px">
+          <div>
+            <div class="eyebrow">INTERACTIVE EXPLORER · P4 MODEL-AWARE BUDGETING</div>
+            <h3>Simulate how ModelSpec context windows govern history retention</h3>
+          </div>
+          <span class="mono" style="font-size:11.5px;color:var(--muted)">Uses registered ModelRegistry limits from gateway/registry.py</span>
+        </div>
+
+        <div class="dashboard">
+          <div>
+            <div class="controls">
+              <div class="control" style="grid-column:1 / -1">
+                <label for="simModel">Selected Registry Model</label>
+                <select id="simModel">
+                  <option value="local-vllm/qwen2.5-1.5b-awq" selected>local-vllm/qwen2.5-1.5b-awq (4,096 ctx)</option>
+                  <option value="openrouter/gpt-4.1-nano">openrouter/gpt-4.1-nano (1,047,576 ctx)</option>
+                  <option value="openrouter/gemini-2.5-flash-lite">openrouter/gemini-2.5-flash-lite (1,048,576 ctx)</option>
+                  <option value="openrouter/gemma-4-26b-a4b-free">openrouter/gemma-4-26b-a4b-free (262,144 ctx)</option>
+                </select>
+              </div>
+              <div class="control">
+                <label for="simPairs">History Pairs <output id="simPairsOut"></output></label>
+                <input id="simPairs" type="range" min="1" max="15" value="3">
+              </div>
+              <div class="control">
+                <label for="simPairTokens">Tokens / Pair <output id="simPairTokensOut"></output></label>
+                <input id="simPairTokens" type="range" min="40" max="400" step="10" value="140">
+              </div>
+              <div class="control">
+                <label for="simSafety">Safety Margin <output id="simSafetyOut"></output></label>
+                <input id="simSafety" type="range" min="0" max="512" step="32" value="128">
+              </div>
+              <div class="control">
+                <label for="simTools">Tool Schema Mode</label>
+                <select id="simTools">
+                  <option value="deepagents" selected>Deep Agents Built-in (2,900) + 32</option>
+                  <option value="custom_only">Custom Tool Only (32 tok)</option>
+                </select>
+              </div>
+            </div>
+          </div>
+
+          <div>
+            <div class="metrics">
+              <div class="metric-card"><span>CONTEXT WINDOW</span><strong class="metric-value" id="mWindow">—</strong><small>From ModelSpec</small></div>
+              <div class="metric-card"><span>EFFECTIVE INPUT CAP</span><strong class="metric-value" id="mEffectiveCap">—</strong><small>Window − Output − Safety</small></div>
+              <div class="metric-card"><span>HISTORY KEPT</span><strong class="metric-value" id="mSelected">—</strong><small>Recent coherent pairs</small></div>
+              <div class="metric-card"><span>EXCLUDED OLDER</span><strong class="metric-value" id="mExcluded">—</strong><small>Recorded in diagnostics</small></div>
+              <div class="metric-card"><span>INPUT UTILIZATION</span><strong class="metric-value" id="mUtil">—</strong><small>Selected / Effective Cap</small></div>
+              <div class="metric-card"><span>BUDGET STATUS</span><strong class="metric-value" id="mStatus">—</strong><small>Current turn check</small></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="chart-wrap" style="margin-top:16px">
+          <svg id="budgetSvg" role="img" aria-label="Context token allocation breakdown chart"></svg>
+        </div>
+        <div class="chart-legend" id="budgetLegend"></div>
+        <div class="chart-note" id="simSummaryNote"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- =======================================================================
+       SECTION F: 20-CHECKPOINT ROADMAP
+       ======================================================================= -->
+  <section class="section" id="roadmap">
+    <div class="wrap">
+      <div class="section-head">
+        <div>
+          <div class="eyebrow">F / 20-CHECKPOINT ROADMAP</div>
+          <h2>Four milestones from harness foundation to complete assistant.</h2>
+        </div>
+        <p>Only P0–P4 are implemented and verified today. Checkpoints P5–P19 explicitly remain planned future work and are never presented as shipped features.</p>
+      </div>
+
+      <div class="roadmap-grid">
+        <article class="roadmap-card completed">
+          <div>
+            <span class="pill done">25% · COMPLETED (P0–P4)</span>
+            <h3>Milestone 1 — Foundation</h3>
+            <ul>
+              <li>P0: Deep Agents runtime &amp; tracing</li>
+              <li>P1: Model Gateway (vLLM &amp; OpenRouter)</li>
+              <li>P2: FastAPI HTTP + timeout mapping</li>
+              <li>P3: SQLite + Alembic conversations</li>
+              <li>P4: Model-aware context budgeting</li>
+            </ul>
+          </div>
+          <div class="mono" style="font-size:11.5px;color:var(--green)">STATUS: DELIVERED · 61 TESTS PASSING</div>
+        </article>
+
+        <article class="roadmap-card planned">
+          <div>
+            <span class="pill future">50% · PLANNED (P5–P9)</span>
+            <h3>Milestone 2 — Intelligence &amp; Memory</h3>
+            <ul>
+              <li>Cross-turn memory extraction</li>
+              <li>Vector stores &amp; retrieval (RAG)</li>
+              <li>Conversation summarization</li>
+              <li>Document ingestion pipelines</li>
+              <li>Semantic context compression</li>
+            </ul>
+          </div>
+          <div class="mono" style="font-size:11.5px;color:var(--muted)">STATUS: FUTURE WORK</div>
+        </article>
+
+        <article class="roadmap-card planned">
+          <div>
+            <span class="pill future">75% · PLANNED (P10–P14)</span>
+            <h3>Milestone 3 — Execution &amp; Governance</h3>
+            <ul>
+              <li>Sandboxed code execution</li>
+              <li>MCP tool ecosystems &amp; connectors</li>
+              <li>Safety filters &amp; policy guardrails</li>
+              <li>Automated eval &amp; regression harnesses</li>
+              <li>Asset &amp; artifact lifecycle</li>
+            </ul>
+          </div>
+          <div class="mono" style="font-size:11.5px;color:var(--muted)">STATUS: FUTURE WORK</div>
+        </article>
+
+        <article class="roadmap-card planned">
+          <div>
+            <span class="pill future">100% · PLANNED (P15–P19)</span>
+            <h3>Milestone 4 — Complete Harness</h3>
+            <ul>
+              <li>Identity, auth &amp; multi-tenancy</li>
+              <li>SSE / WebSocket streaming UI</li>
+              <li>PostgreSQL production storage</li>
+              <li>Distributed queues &amp; scaling</li>
+              <li>Full chat workspace experience</li>
+            </ul>
+          </div>
+          <div class="mono" style="font-size:11.5px;color:var(--muted)">STATUS: FUTURE WORK</div>
+        </article>
+      </div>
+    </div>
+  </section>
+
+  <!-- =======================================================================
+       SECTION G: CLOSING PRINCIPLE & REPOSITORY ACCESS
+       ======================================================================= -->
+  <section class="section" id="closing">
+    <div class="wrap">
+      <div class="section-head">
+        <div>
+          <div class="eyebrow">G / ARCHITECTURAL PRINCIPLE &amp; NEXT STEPS</div>
+          <h2>Models change every quarter. The harness should not have to.</h2>
+        </div>
+        <p>The assistant experience should remain consistent while the underlying models, providers, runtimes, and storage infrastructure remain replaceable.</p>
+      </div>
+
+      <div class="grid2">
+        <article class="code-card">
+          <h3>Preview This Case Study Locally</h3>
+          <p style="font-size:14.5px;color:var(--muted);margin-top:0">ES modules (Mermaid v11) require serving over HTTP rather than <code>file://</code>.</p>
+          <div class="code-wrap">
+            <button class="copy-btn" type="button">COPY</button>
+            <pre><code>cd c:\Projects\harness-lab
+python -m http.server 8080
+# Open http://localhost:8080/milestone-1/</code></pre>
+          </div>
+        </article>
+
+        <article class="code-card">
+          <h3>Verify Harness Test Suite Locally</h3>
+          <p style="font-size:14.5px;color:var(--muted);margin-top:0">Runs all 61 deterministic tests across P0–P4 offline.</p>
+          <div class="code-wrap">
+            <button class="copy-btn" type="button">COPY</button>
+            <pre><code>.\.venv\Scripts\pytest.exe -v
+# Optional live local API server:
+# .\.venv\Scripts\python.exe -m uvicorn api.app:app --port 8001</code></pre>
+          </div>
+        </article>
+      </div>
+
+      <div class="notice" style="margin-top:18px">
+        <strong>GitHub Pages Status Note:</strong> This showcase lives in <code>milestone-1/</code> alongside the existing root <code>index.html</code> ("Median One"). Once approved, committed, and pushed to <code>https://github.com/AbhayankarBellur/harness.git</code>, it is designed to serve at <code>https://abhayankarbellur.github.io/harness/milestone-1/</code>. Until pushed and verified via HTTP, treat that Pages URL as pending publication.
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer class="footer">
+  <div class="wrap footer-inner">
+    <div>
+      <strong>HARNESS LAB · MILESTONE 1 (P0–P4)</strong>
+      <div>Model-agnostic AI harness engineering case study · 25% Milestone</div>
+    </div>
+    <div style="display:flex;gap:16px;flex-wrap:wrap;align-items:center">
+      <a href="https://github.com/AbhayankarBellur/harness" target="_blank" rel="noopener noreferrer">GitHub Repo ↗</a>
+      <a href="../index.html">Median One Root Page ↗</a>
+      <a href="#top">Back to top ↑</a>
+    </div>
+  </div>
+</footer>
+
+<div class="toc-float">
+  <button id="projectNavToggle" type="button" aria-expanded="false" aria-controls="projectNavMenu">↑ SECTIONS</button>
+  <nav class="project-nav-menu" id="projectNavMenu" hidden aria-label="Quick section jump">
+    <a href="#problem">A · Problem</a>
+    <a href="#layers">B · 8 Layers</a>
+    <a href="#journey">C · P0–P4 Journey</a>
+    <a href="#architecture">D · Interactive Diagram</a>
+    <a href="#validation">E · Validation &amp; Budget</a>
+    <a href="#roadmap">F · 20-Step Roadmap</a>
+    <a href="#closing">G · Local Preview &amp; Repo</a>
+  </nav>
+</div>
+
+<script type="module" src="app.js"></script>
+</body>
+</html>
