@@ -207,6 +207,22 @@ class ModelGateway:
             **model_kwargs,
         )
 
+    def resolve_decision(
+        self,
+        task: str,
+        *,
+        model_key: str | None = None,
+        strategy: RoutingStrategy | str = RoutingStrategy.DETERMINISTIC,
+        requirements: TaskRequirements | None = None,
+    ) -> RoutingDecision:
+        """Step 1 of two-step context flow: resolve routing decision without executing."""
+        return self._resolve_target(
+            task,
+            model_key=model_key,
+            strategy=strategy,
+            requirements=requirements,
+        )
+
     def _resolve_target(
         self,
         task: str,
@@ -359,6 +375,7 @@ class ModelGateway:
         model_key: str | None = None,
         strategy: RoutingStrategy | str = RoutingStrategy.DETERMINISTIC,
         requirements: TaskRequirements | None = None,
+        decision: RoutingDecision | None = None,
         tools: Sequence[BaseTool | Callable[..., Any]] | None = None,
         system_prompt: str | None = None,
         trace: ExecutionTrace | None = None,
@@ -368,13 +385,17 @@ class ModelGateway:
     ) -> GatewayAgentResult:
         """Route a task and run the existing P0 Deep Agents runtime through the gateway."""
         request_id = f"gw-{uuid.uuid4().hex[:12]}"
-        decision = self._resolve_target(
-            task,
-            model_key=model_key,
-            strategy=strategy,
-            requirements=requirements,
+        resolved_decision = (
+            decision
+            if decision is not None
+            else self._resolve_target(
+                task,
+                model_key=model_key,
+                strategy=strategy,
+                requirements=requirements,
+            )
         )
-        spec = decision.selected_model
+        spec = resolved_decision.selected_model
         gw_callback = GatewayCallbackHandler(
             provider=spec.provider,
             model_id=spec.model_id,
@@ -411,15 +432,15 @@ class ModelGateway:
                 provider=spec.provider,
                 model_key=spec.model_key,
                 model_id=spec.model_id,
-                strategy=decision.strategy.value,
-                rationale=decision.rationale,
+                strategy=resolved_decision.strategy.value,
+                rationale=resolved_decision.rationale,
                 latency_ms=latency_ms,
                 outcome="error",
                 generation_calls=gw_callback.calls_started,
                 error_category=exc.category,
                 error_message=str(exc),
-                fallback_used=decision.fallback_used,
-                rejected_models=decision.rejected_models,
+                fallback_used=resolved_decision.fallback_used,
+                rejected_models=resolved_decision.rejected_models,
             )
             self.execution_logs.append(record)
             raise
@@ -445,15 +466,15 @@ class ModelGateway:
                 provider=spec.provider,
                 model_key=spec.model_key,
                 model_id=spec.model_id,
-                strategy=decision.strategy.value,
-                rationale=decision.rationale,
+                strategy=resolved_decision.strategy.value,
+                rationale=resolved_decision.rationale,
                 latency_ms=latency_ms,
                 outcome="error",
                 generation_calls=gw_callback.calls_started,
                 error_category=classified.category,
                 error_message=redact_gateway_secrets(str(classified)),
-                fallback_used=decision.fallback_used,
-                rejected_models=decision.rejected_models,
+                fallback_used=resolved_decision.fallback_used,
+                rejected_models=resolved_decision.rejected_models,
             )
             self.execution_logs.append(record)
             raise classified from None
@@ -466,8 +487,8 @@ class ModelGateway:
             provider=spec.provider,
             model_key=spec.model_key,
             model_id=spec.model_id,
-            strategy=decision.strategy.value,
-            rationale=decision.rationale,
+            strategy=resolved_decision.strategy.value,
+            rationale=resolved_decision.rationale,
             latency_ms=latency_ms,
             outcome="success",
             generation_calls=gw_callback.calls_started,
@@ -476,12 +497,12 @@ class ModelGateway:
             tool_calls=list(meta.get("tool_calls") or []),
             tool_results=list(meta.get("tool_results") or []),
             token_usage=dict(meta.get("token_usage") or {}),
-            fallback_used=decision.fallback_used,
-            rejected_models=decision.rejected_models,
+            fallback_used=resolved_decision.fallback_used,
+            rejected_models=resolved_decision.rejected_models,
         )
         self.execution_logs.append(record)
         return GatewayAgentResult(
-            decision=decision,
+            decision=resolved_decision,
             agent_result=agent_result,
             record=record,
         )

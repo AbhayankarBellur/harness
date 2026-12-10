@@ -15,6 +15,7 @@ from fastapi import FastAPI, Request, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
+from context import ContextBudgetError, ContextManager
 from db import (
     ContextLimitExceededError,
     ConversationArchivedError,
@@ -39,8 +40,11 @@ logger = logging.getLogger("harness_lab.api")
 
 def _configure_logging(level_name: str) -> None:
     level = getattr(logging, level_name.upper(), logging.INFO)
-    if not logging.getLogger().handlers:
-        logging.basicConfig(level=level, format="%(message)s")
+    if not logger.handlers:
+        handler = logging.StreamHandler()
+        handler.setFormatter(logging.Formatter("%(message)s"))
+        logger.addHandler(handler)
+        logger.propagate = False
     logger.setLevel(level)
 
 
@@ -56,6 +60,7 @@ def create_app(
     settings: APISettings | None = None,
     gateway: ModelGateway | None = None,
     repository: ConversationRepository | None = None,
+    context_manager: ContextManager | None = None,
 ) -> FastAPI:
     """Create and configure the Harness Lab FastAPI application."""
     resolved_settings = settings or load_api_settings(dotenv_path=REPO_ROOT / ".env")
@@ -65,6 +70,7 @@ def create_app(
         resolved_settings,
         gateway=gateway,
         repository=repository,
+        context_manager=context_manager,
     )
 
     @asynccontextmanager
@@ -178,6 +184,7 @@ def create_app(
         ConversationNotFoundError,
         ConversationArchivedError,
         ContextLimitExceededError,
+        ContextBudgetError,
         GatewayError,
         APIRequestTimeoutError,
         ServiceNotReadyError,

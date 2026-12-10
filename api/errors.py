@@ -6,6 +6,7 @@ from typing import Any
 
 from fastapi import status
 
+from context import ContextBudgetError
 from db import (
     ContextLimitExceededError,
     ConversationArchivedError,
@@ -120,6 +121,24 @@ def map_exception_to_http(
                     details={
                         "message_count": exc.message_count,
                         "max_history_messages": exc.max_messages,
+                    },
+                ),
+            ),
+        )
+
+    if isinstance(exc, ContextBudgetError):
+        return (
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            ErrorResponse(
+                request_id=request_id,
+                error=ErrorDetail(
+                    code="context_budget_exceeded",
+                    category="context_budget",
+                    message=redact_gateway_secrets(str(exc)),
+                    details={
+                        "required_tokens": exc.required_tokens,
+                        "available_input_tokens": exc.available_input_tokens,
+                        "context_window": exc.context_window,
                     },
                 ),
             ),

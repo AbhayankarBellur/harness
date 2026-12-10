@@ -138,6 +138,39 @@ class AgentRunRequest(BaseModel):
         return stripped
 
 
+class ExcludedMessageMetadata(BaseModel):
+    """Privacy-safe metadata describing a history message excluded from context."""
+
+    id: str
+    role: str
+    sequence_number: int
+    estimated_tokens: int
+    reason: str
+
+
+class ContextDiagnostics(BaseModel):
+    """Model-aware context budgeting and history selection metadata."""
+
+    conversation_id: str | None = None
+    selected_provider: str | None = None
+    selected_model: str | None = None
+    context_window: int
+    total_context_budget: int
+    estimated_input_tokens: int
+    reserved_output_tokens: int
+    safety_margin_tokens: int
+    remaining_token_capacity: int
+    context_utilization_pct: float
+    history_messages_available: int
+    history_messages_selected: int
+    history_messages_excluded: int
+    excluded_messages: list[ExcludedMessageMetadata] = Field(default_factory=list)
+    tokens_approximate: bool = True
+    estimation_method: str
+    warnings: list[str] = Field(default_factory=list)
+    rationale: list[str] = Field(default_factory=list)
+
+
 class AgentExecutionMetadata(BaseModel):
     """Sanitized execution and routing metadata returned to API clients."""
 
@@ -152,6 +185,7 @@ class AgentExecutionMetadata(BaseModel):
     rejected_models: dict[str, list[str]] = Field(default_factory=dict)
     fallback_used: bool = False
     request_metadata: dict[str, Any] = Field(default_factory=dict)
+    context: ContextDiagnostics | None = None
 
 
 class AgentRunResponse(BaseModel):

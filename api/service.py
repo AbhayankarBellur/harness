@@ -3,12 +3,21 @@
 from __future__ import annotations
 
 import asyncio
+import json
+import logging
 import time
 from typing import Any
 
 from fastapi import status
 from sqlalchemy import Engine, text
 
+from context import (
+    DEFAULT_DEEP_AGENTS_BUILTIN_TOOL_OVERHEAD_TOKENS,
+    ContextAssembly,
+    ContextBudgetConfig,
+    ContextManager,
+    ContextMessage,
+)
 from db import (
     ConversationDTO,
     ConversationLockManager,
@@ -27,6 +36,7 @@ from gateway import (
     TaskRequirements,
     redact_gateway_secrets,
 )
+from runtime import deep_agents as deep_agents_runtime
 
 from .config import APISettings
 from .errors import APIRequestTimeoutError, ServiceNotReadyError, map_exception_to_http
@@ -35,6 +45,7 @@ from .schemas import (
     AgentRunRequest,
     AgentRunResponse,
     ComponentStatus,
+    ContextDiagnostics,
     ConversationDetailResponse,
     ConversationListResponse,
     ConversationResponse,
@@ -105,13 +116,24 @@ class AgentAPIService:
         settings: APISettings,
         gateway: ModelGateway | None = None,
         repository: ConversationRepository | None = None,
+        context_manager: ContextManager | None = None,
     ) -> None:
         self.settings = settings
         self.gateway: ModelGateway | None = gateway
         self.repository: ConversationRepository | None = repository
+        self.context_manager: ContextManager = context_manager or ContextManager(
+            ContextBudgetConfig(
+                safety_margin_tokens=settings.context_safety_margin_tokens,
+                default_output_reserve_tokens=settings.context_output_reserve_tokens,
+                max_input_token_budget=settings.context_max_input_tokens,
+                max_history_messages=settings.context_max_history_messages,
+                estimation_mode=settings.context_estimation_mode,  # type: ignore[arg-type]
+            )
+        )
         self._owned_engine: Engine | None = None
         self.lock_manager = ConversationLockManager()
         self.initialized: bool = False
+        self._logger = logging.getLogger("harness_lab.api")
 
     def startup(self) -> None:
         """Initialize the Model Gateway and database repository."""
@@ -330,6 +352,8 @@ class AgentAPIService:
         self,
         gw_result: Any,
         request_metadata: dict[str, Any],
+        *,
+        context_diagnostics: ContextDiagnostics | None = None,
     ) -> AgentExecutionMetadata:
         agent_meta = gw_result.agent_result.metadata
         record = gw_result.record
@@ -351,7 +375,63 @@ class AgentAPIService:
             rejected_models=_sanitize_value(gw_result.decision.rejected_models),
             fallback_used=gw_result.decision.fallback_used,
             request_metadata=_sanitize_value(request_metadata),
+            context=context_diagnostics,
         )
+
+    def _assemble_context_for_decision(
+        self,
+        *,
+        current_input: str,
+        history: list[MessageDTO],
+        model_spec: ModelSpec,
+        requested_output_tokens: int | None,
+        conversation_id: str | None,
+        request_id: str,
+    ) -> tuple[ContextAssembly, ContextDiagnostics]:
+        ctx_history = [
+            ContextMessage(
+                id=msg.id,
+                role=msg.role,
+                content=msg.content,
+                status=msg.status,
+                sequence_number=msg.sequence_number,
+            )
+            for msg in history
+        ]
+        assembly = self.context_manager.assemble(
+            current_input=current_input,
+            history=ctx_history,
+            model_spec=model_spec,
+            system_prompt=deep_agents_runtime.DEFAULT_SYSTEM_PROMPT,
+            tool_schema_tokens=DEFAULT_DEEP_AGENTS_BUILTIN_TOOL_OVERHEAD_TOKENS,
+            requested_output_tokens=requested_output_tokens,
+        )
+        obs = assembly.to_observability_dict(
+            conversation_id=conversation_id,
+            provider=model_spec.provider,
+            model_id=model_spec.model_id,
+        )
+        # Privacy-safe context observability log (never includes message bodies)
+        self._logger.info(
+            json.dumps(
+                {
+                    "event": "context_assembled",
+                    "request_id": request_id,
+                    "conversation_id": conversation_id,
+                    "provider": model_spec.provider,
+                    "model": model_spec.model_id,
+                    "context_window": obs["context_window"],
+                    "estimated_input_tokens": obs["estimated_input_tokens"],
+                    "reserved_output_tokens": obs["reserved_output_tokens"],
+                    "history_available": obs["history_messages_available"],
+                    "history_selected": obs["history_messages_selected"],
+                    "history_excluded": obs["history_messages_excluded"],
+                    "utilization_pct": obs["context_utilization_pct"],
+                    "warnings": obs["warnings"],
+                }
+            )
+        )
+        return assembly, ContextDiagnostics(**obs)
 
     async def run_agent(
         self,
@@ -381,18 +461,31 @@ class AgentAPIService:
         timeout_s = self.settings.request_timeout_seconds
         started = time.perf_counter()
 
-        def _invoke() -> Any:
-            return gateway.run_agent(
+        def _invoke() -> tuple[Any, ContextDiagnostics]:
+            decision = gateway.resolve_decision(
                 request.input,
                 model_key=resolved_model_key,
                 strategy=request.strategy,
                 requirements=requirements,
+            )
+            _, diagnostics = self._assemble_context_for_decision(
+                current_input=request.input,
+                history=[],
+                model_spec=decision.selected_model,
+                requested_output_tokens=request.max_output_tokens,
+                conversation_id=None,
+                request_id=request_id,
+            )
+            result = gateway.run_agent(
+                request.input,
+                decision=decision,
                 timeout=timeout_s,
                 max_tokens=request.max_output_tokens,
             )
+            return result, diagnostics
 
         try:
-            gw_result = await asyncio.wait_for(
+            gw_result, diagnostics = await asyncio.wait_for(
                 asyncio.to_thread(_invoke),
                 timeout=timeout_s,
             )
@@ -400,7 +493,11 @@ class AgentAPIService:
             raise APIRequestTimeoutError(timeout_s) from exc
 
         elapsed_ms = round((time.perf_counter() - started) * 1000.0, 2)
-        exec_meta = self._build_execution_metadata(gw_result, request.metadata)
+        exec_meta = self._build_execution_metadata(
+            gw_result,
+            request.metadata,
+            context_diagnostics=diagnostics,
+        )
 
         return AgentRunResponse(
             request_id=request_id,
@@ -525,7 +622,7 @@ class AgentAPIService:
         timeout_s = self.settings.request_timeout_seconds
         started = time.perf_counter()
 
-        def _execute_turn() -> tuple[MessageDTO, MessageDTO, Any, int]:
+        def _execute_turn() -> tuple[MessageDTO, MessageDTO, Any, int, ContextDiagnostics]:
             with self.lock_manager.acquire(conversation_id):
                 user_msg, prior_history = repo.begin_user_turn(
                     conversation_id,
@@ -533,17 +630,29 @@ class AgentAPIService:
                     metadata=request.metadata,
                     max_history_messages=self.settings.max_history_messages,
                 )
-                history_payload = [
-                    {"role": item.role, "content": item.content}
-                    for item in prior_history
-                ]
                 try:
-                    gw_result = gateway.run_agent(
+                    # Step 1: Resolve eligible model / routing decision
+                    decision = gateway.resolve_decision(
                         request.content,
-                        history=history_payload,
                         model_key=resolved_model_key,
                         strategy=request.strategy,
                         requirements=requirements,
+                    )
+                    # Step 2: Assemble model-aware context for the selected model
+                    assembly, diagnostics = self._assemble_context_for_decision(
+                        current_input=request.content,
+                        history=prior_history,
+                        model_spec=decision.selected_model,
+                        requested_output_tokens=request.max_output_tokens,
+                        conversation_id=conversation_id,
+                        request_id=request_id,
+                    )
+                    history_payload = assembly.to_history_payload()
+                    # Step 3: Execute through gateway using the exact selected decision
+                    gw_result = gateway.run_agent(
+                        request.content,
+                        history=history_payload,
+                        decision=decision,
                         timeout=timeout_s,
                         max_tokens=request.max_output_tokens,
                     )
@@ -565,6 +674,11 @@ class AgentAPIService:
                     "routing_strategy": gw_result.decision.strategy.value,
                     "tool_invoked": gw_result.record.tool_invoked,
                     "invoked_tool_names": list(gw_result.record.invoked_tool_names),
+                    "context": {
+                        "estimated_input_tokens": diagnostics.estimated_input_tokens,
+                        "history_selected": diagnostics.history_messages_selected,
+                        "history_excluded": diagnostics.history_messages_excluded,
+                    },
                 }
                 completed_user, assistant_msg = repo.complete_user_turn(
                     conversation_id,
@@ -572,10 +686,22 @@ class AgentAPIService:
                     assistant_content=gw_result.agent_result.response,
                     assistant_metadata=assistant_meta,
                 )
-                return completed_user, assistant_msg, gw_result, len(history_payload)
+                return (
+                    completed_user,
+                    assistant_msg,
+                    gw_result,
+                    len(history_payload),
+                    diagnostics,
+                )
 
         try:
-            completed_user, assistant_msg, gw_result, history_used = await asyncio.wait_for(
+            (
+                completed_user,
+                assistant_msg,
+                gw_result,
+                history_used,
+                diagnostics,
+            ) = await asyncio.wait_for(
                 asyncio.to_thread(_execute_turn),
                 timeout=timeout_s,
             )
@@ -583,7 +709,11 @@ class AgentAPIService:
             raise APIRequestTimeoutError(timeout_s) from exc
 
         elapsed_ms = round((time.perf_counter() - started) * 1000.0, 2)
-        exec_meta = self._build_execution_metadata(gw_result, request.metadata)
+        exec_meta = self._build_execution_metadata(
+            gw_result,
+            request.metadata,
+            context_diagnostics=diagnostics,
+        )
 
         return SendMessageResponse(
             request_id=request_id,

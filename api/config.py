@@ -23,8 +23,12 @@ DEFAULT_MAX_HISTORY_MESSAGES = 50
 DEFAULT_CONVERSATION_PAGE_LIMIT = 20
 DEFAULT_MESSAGE_PAGE_LIMIT = 50
 DEFAULT_MAX_PAGE_LIMIT = 200
+DEFAULT_CONTEXT_SAFETY_MARGIN = 256
+DEFAULT_CONTEXT_OUTPUT_RESERVE = 512
+DEFAULT_CONTEXT_ESTIMATION_MODE = "auto"
 
 _VALID_LOG_LEVELS = frozenset({"CRITICAL", "ERROR", "WARNING", "INFO", "DEBUG"})
+_VALID_ESTIMATION_MODES = frozenset({"auto", "tiktoken", "heuristic"})
 
 
 @dataclass(frozen=True)
@@ -47,6 +51,11 @@ class APISettings:
     default_conversation_page_limit: int = DEFAULT_CONVERSATION_PAGE_LIMIT
     default_message_page_limit: int = DEFAULT_MESSAGE_PAGE_LIMIT
     max_page_limit: int = DEFAULT_MAX_PAGE_LIMIT
+    context_safety_margin_tokens: int = DEFAULT_CONTEXT_SAFETY_MARGIN
+    context_output_reserve_tokens: int = DEFAULT_CONTEXT_OUTPUT_RESERVE
+    context_max_input_tokens: int | None = None
+    context_max_history_messages: int | None = None
+    context_estimation_mode: str = DEFAULT_CONTEXT_ESTIMATION_MODE
     dotenv_path: Path | None = None
 
 
@@ -183,6 +192,54 @@ def load_api_settings(
         else min(DEFAULT_MESSAGE_PAGE_LIMIT, max_page_limit)
     )
 
+    raw_safety = env.get("HARNESS_CONTEXT_SAFETY_MARGIN", "").strip()
+    safety_margin = (
+        _parse_int(raw_safety, "HARNESS_CONTEXT_SAFETY_MARGIN", minimum=0, maximum=100_000)
+        if raw_safety
+        else DEFAULT_CONTEXT_SAFETY_MARGIN
+    )
+
+    raw_reserve = env.get("HARNESS_CONTEXT_OUTPUT_RESERVE", "").strip()
+    output_reserve = (
+        _parse_int(raw_reserve, "HARNESS_CONTEXT_OUTPUT_RESERVE", minimum=0, maximum=100_000)
+        if raw_reserve
+        else DEFAULT_CONTEXT_OUTPUT_RESERVE
+    )
+
+    raw_max_input = env.get("HARNESS_CONTEXT_MAX_INPUT_TOKENS", "").strip()
+    max_input_tokens = (
+        _parse_int(
+            raw_max_input,
+            "HARNESS_CONTEXT_MAX_INPUT_TOKENS",
+            minimum=1,
+            maximum=2_000_000,
+        )
+        if raw_max_input
+        else None
+    )
+
+    raw_ctx_hist = env.get("HARNESS_CONTEXT_MAX_HISTORY_MESSAGES", "").strip()
+    ctx_max_hist = (
+        _parse_int(
+            raw_ctx_hist,
+            "HARNESS_CONTEXT_MAX_HISTORY_MESSAGES",
+            minimum=0,
+            maximum=10_000,
+        )
+        if raw_ctx_hist
+        else None
+    )
+
+    est_mode = (
+        env.get("HARNESS_CONTEXT_TOKEN_ESTIMATION_MODE", "").strip().lower()
+        or DEFAULT_CONTEXT_ESTIMATION_MODE
+    )
+    if est_mode not in _VALID_ESTIMATION_MODES:
+        raise ValueError(
+            f"HARNESS_CONTEXT_TOKEN_ESTIMATION_MODE must be one of "
+            f"{sorted(_VALID_ESTIMATION_MODES)}, got {est_mode!r}"
+        )
+
     return APISettings(
         app_name=app_name,
         api_version=api_version,
@@ -200,5 +257,10 @@ def load_api_settings(
         default_conversation_page_limit=default_conv_limit,
         default_message_page_limit=default_msg_limit,
         max_page_limit=max_page_limit,
+        context_safety_margin_tokens=safety_margin,
+        context_output_reserve_tokens=output_reserve,
+        context_max_input_tokens=max_input_tokens,
+        context_max_history_messages=ctx_max_hist,
+        context_estimation_mode=est_mode,
         dotenv_path=resolved_dotenv,
     )
