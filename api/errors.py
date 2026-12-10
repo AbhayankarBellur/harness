@@ -1,0 +1,191 @@
+"""HTTP error mapping and safe secret-redacted exception responses."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from fastapi import status
+
+from gateway import (
+    BudgetExceededError,
+    ClassificationError,
+    ErrorCategory,
+    GatewayError,
+    ProviderExecutionError,
+    RoutingError,
+    redact_gateway_secrets,
+)
+
+from .schemas import ErrorDetail, ErrorResponse
+
+
+class APIRequestTimeoutError(RuntimeError):
+    """Raised when an API request exceeds the configured wall-clock timeout."""
+
+    def __init__(self, timeout_seconds: float) -> None:
+        super().__init__(
+            f"Agent request exceeded API timeout of {timeout_seconds:.1f}s."
+        )
+        self.timeout_seconds = timeout_seconds
+
+
+class ServiceNotReadyError(RuntimeError):
+    """Raised when the API service or Model Gateway is not initialized."""
+
+
+def _sanitize_details(value: Any) -> Any:
+    if isinstance(value, str):
+        return redact_gateway_secrets(value)
+    if isinstance(value, dict):
+        return {str(k): _sanitize_details(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_sanitize_details(v) for v in value]
+    return value
+
+
+def map_exception_to_http(
+    exc: BaseException,
+    *,
+    request_id: str,
+) -> tuple[int, ErrorResponse]:
+    """Map internal/gateway exceptions into safe HTTP status codes and payloads."""
+    if isinstance(exc, APIRequestTimeoutError):
+        return (
+            status.HTTP_504_GATEWAY_TIMEOUT,
+            ErrorResponse(
+                request_id=request_id,
+                error=ErrorDetail(
+                    code="request_timeout",
+                    category=ErrorCategory.TIMEOUT.value,
+                    message=str(exc),
+                ),
+            ),
+        )
+
+    if isinstance(exc, ServiceNotReadyError):
+        return (
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            ErrorResponse(
+                request_id=request_id,
+                error=ErrorDetail(
+                    code="service_unavailable",
+                    category="availability",
+                    message=redact_gateway_secrets(str(exc)),
+                ),
+            ),
+        )
+
+    if isinstance(exc, RoutingError):
+        return (
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            ErrorResponse(
+                request_id=request_id,
+                error=ErrorDetail(
+                    code="no_eligible_model",
+                    category=exc.category.value,
+                    message=redact_gateway_secrets(str(exc)),
+                    details={"rejected_models": _sanitize_details(exc.rejected_models)},
+                ),
+            ),
+        )
+
+    if isinstance(exc, BudgetExceededError):
+        return (
+            status.HTTP_429_TOO_MANY_REQUESTS,
+            ErrorResponse(
+                request_id=request_id,
+                error=ErrorDetail(
+                    code="generation_budget_exhausted",
+                    category=exc.category.value,
+                    message=redact_gateway_secrets(str(exc)),
+                    details={"used": exc.used, "limit": exc.limit},
+                ),
+            ),
+        )
+
+    if isinstance(exc, ClassificationError):
+        return (
+            status.HTTP_502_BAD_GATEWAY,
+            ErrorResponse(
+                request_id=request_id,
+                error=ErrorDetail(
+                    code="semantic_classification_failed",
+                    category=exc.category.value,
+                    message=redact_gateway_secrets(str(exc)),
+                ),
+            ),
+        )
+
+    if isinstance(exc, ProviderExecutionError):
+        http_status, code = _provider_category_to_http(exc.category)
+        details: dict[str, Any] = {}
+        if exc.provider:
+            details["provider"] = exc.provider
+        if exc.model_id:
+            details["model"] = exc.model_id
+        return (
+            http_status,
+            ErrorResponse(
+                request_id=request_id,
+                error=ErrorDetail(
+                    code=code,
+                    category=exc.category.value,
+                    message=redact_gateway_secrets(str(exc)),
+                    details=details,
+                ),
+            ),
+        )
+
+    if isinstance(exc, GatewayError):
+        return (
+            status.HTTP_502_BAD_GATEWAY,
+            ErrorResponse(
+                request_id=request_id,
+                error=ErrorDetail(
+                    code="gateway_error",
+                    category=exc.category.value,
+                    message=redact_gateway_secrets(str(exc)),
+                ),
+            ),
+        )
+
+    if isinstance(exc, ValueError):
+        return (
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            ErrorResponse(
+                request_id=request_id,
+                error=ErrorDetail(
+                    code="validation_error",
+                    category="validation",
+                    message=redact_gateway_secrets(str(exc)),
+                ),
+            ),
+        )
+
+    return (
+        status.HTTP_500_INTERNAL_SERVER_ERROR,
+        ErrorResponse(
+            request_id=request_id,
+            error=ErrorDetail(
+                code="internal_server_error",
+                category="internal",
+                message="An unexpected internal error occurred.",
+            ),
+        ),
+    )
+
+
+def _provider_category_to_http(category: ErrorCategory) -> tuple[int, str]:
+    if category == ErrorCategory.TIMEOUT:
+        return status.HTTP_504_GATEWAY_TIMEOUT, "provider_timeout"
+    if category == ErrorCategory.AUTH:
+        return status.HTTP_503_SERVICE_UNAVAILABLE, "provider_auth_error"
+    if category == ErrorCategory.RATE_LIMIT:
+        return status.HTTP_429_TOO_MANY_REQUESTS, "provider_rate_limited"
+    if category == ErrorCategory.BUDGET:
+        return status.HTTP_503_SERVICE_UNAVAILABLE, "provider_quota_exceeded"
+    if category in (ErrorCategory.CONNECTION, ErrorCategory.SERVER):
+        return status.HTTP_502_BAD_GATEWAY, "provider_unavailable"
+    if category == ErrorCategory.INVALID_REQUEST:
+        return status.HTTP_502_BAD_GATEWAY, "provider_rejected_request"
+    return status.HTTP_502_BAD_GATEWAY, "provider_execution_failed"

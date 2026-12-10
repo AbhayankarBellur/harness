@@ -363,6 +363,7 @@ class ModelGateway:
         trace: ExecutionTrace | None = None,
         temperature: float = 0.0,
         timeout: float | None = None,
+        max_tokens: int | None = None,
     ) -> GatewayAgentResult:
         """Route a task and run the existing P0 Deep Agents runtime through the gateway."""
         request_id = f"gw-{uuid.uuid4().hex[:12]}"
@@ -382,8 +383,12 @@ class ModelGateway:
 
         started = time.perf_counter()
         try:
+            model_kwargs = {"max_tokens": max_tokens} if max_tokens is not None else {}
             chat_model = self.build_model(
-                spec, temperature=temperature, timeout=timeout
+                spec,
+                temperature=temperature,
+                timeout=timeout,
+                **model_kwargs,
             )
             active_trace = trace or ExecutionTrace(
                 task=task, model_name=spec.model_id

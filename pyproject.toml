@@ -9,8 +9,10 @@ authors = [
 requires-python = ">=3.11"
 dependencies = [
     "deepagents>=0.7.48",
+    "fastapi>=0.166.0",
     "langchain-openai>=1.8.8",
     "python-dotenv>=1.2.4",
+    "uvicorn>=0.56.0",
 ]
 
 [project.scripts]
