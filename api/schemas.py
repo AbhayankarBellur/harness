@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 from datetime import datetime
+import re
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from db import DEFAULT_WORKSPACE_ID
 from gateway import RoutingStrategy
 
 
@@ -151,6 +153,10 @@ class ExcludedMessageMetadata(BaseModel):
 class ContextDiagnostics(BaseModel):
     """Model-aware context budgeting and history selection metadata."""
 
+    workspace_id: str | None = None
+    project_id: str | None = None
+    project_context_included: bool = False
+    project_context_tokens: int = 0
     conversation_id: str | None = None
     selected_provider: str | None = None
     selected_model: str | None = None
@@ -293,12 +299,16 @@ class CreateConversationRequest(BaseModel):
         json_schema_extra={
             "example": {
                 "title": "Cost Calculation Session",
-                "metadata": {"project": "harness-lab"},
+                "workspace_id": "ws-default",
+                "project_id": "proj-123456abcdef",
+                "metadata": {"client": "demo"},
             }
         },
     )
 
     title: str | None = Field(default=None, max_length=255)
+    workspace_id: str | None = Field(default=None, min_length=1, max_length=64)
+    project_id: str | None = Field(default=None, min_length=1, max_length=64)
     metadata: dict[str, Any] = Field(default_factory=dict)
 
     @field_validator("title")
@@ -309,11 +319,23 @@ class CreateConversationRequest(BaseModel):
         stripped = value.strip()
         return stripped or None
 
+    @field_validator("workspace_id", "project_id")
+    @classmethod
+    def _validate_optional_id(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("Identifier must not be empty or whitespace only.")
+        return stripped
+
 
 class ConversationResponse(BaseModel):
     """Response payload for ``POST /v1/conversations``."""
 
     id: str
+    workspace_id: str = DEFAULT_WORKSPACE_ID
+    project_id: str | None = None
     title: str | None
     status: Literal["active", "archived"]
     created_at: datetime
@@ -420,3 +442,195 @@ class SendMessageResponse(BaseModel):
     execution_duration_ms: float
     history_messages_used: int
     metadata: AgentExecutionMetadata
+
+
+# ---------------------------------------------------------------------------
+# P5 Workspaces & Projects schemas
+# ---------------------------------------------------------------------------
+
+_SLUG_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$")
+
+
+class CreateWorkspaceRequest(BaseModel):
+    """Request payload for ``POST /v1/workspaces``."""
+
+    model_config = ConfigDict(
+        extra="forbid",
+        json_schema_extra={
+            "example": {
+                "name": "Research Workspace",
+                "slug": "research",
+                "description": "Isolated project scope for research tasks.",
+                "metadata": {"team": "core"},
+            }
+        },
+    )
+
+    name: str = Field(..., min_length=1, max_length=255)
+    slug: str | None = Field(default=None, min_length=1, max_length=64)
+    description: str | None = Field(default=None, max_length=2000)
+    metadata: dict[str, Any] = Field(default_factory=dict)
+
+    @field_validator("name")
+    @classmethod
+    def _validate_workspace_name(cls, value: str) -> str:
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("name must not be empty or whitespace only.")
+        return stripped
+
+    @field_validator("slug")
+    @classmethod
+    def _validate_workspace_slug(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        stripped = value.strip().lower()
+        if not stripped or not _SLUG_RE.match(stripped):
+            raise ValueError(
+                "slug must contain lowercase alphanumeric characters and hyphens only."
+            )
+        return stripped
+
+
+class WorkspaceResponse(BaseModel):
+    """Workspace resource payload."""
+
+    id: str
+    slug: str
+    name: str
+    description: str | None = None
+    status: Literal["active", "archived"]
+    is_default: bool = False
+    created_at: datetime
+    updated_at: datetime
+    metadata: dict[str, Any] = Field(default_factory=dict)
+
+
+class WorkspaceDetailResponse(WorkspaceResponse):
+    """Workspace summary with project and conversation counts."""
+
+    project_count: int = 0
+    active_project_count: int = 0
+    conversation_count: int = 0
+
+
+class WorkspaceListResponse(BaseModel):
+    """Paginated workspace listing."""
+
+    items: list[WorkspaceDetailResponse]
+    total: int
+    limit: int
+    offset: int
+
+
+class CreateProjectRequest(BaseModel):
+    """Request payload for ``POST /v1/projects``."""
+
+    model_config = ConfigDict(
+        extra="forbid",
+        json_schema_extra={
+            "example": {
+                "workspace_id": "ws-default",
+                "name": "Pricing Assistant",
+                "description": "Persistent pricing calculation rules and context.",
+                "instructions": "Always show calculations clearly and express totals in INR when asked.",
+                "shared_context": "Standard tax discount is 0% unless overridden by user.",
+                "metadata": {"domain": "finance"},
+            }
+        },
+    )
+
+    workspace_id: str = Field(default=DEFAULT_WORKSPACE_ID, min_length=1, max_length=64)
+    name: str = Field(..., min_length=1, max_length=255)
+    description: str | None = Field(default=None, max_length=4000)
+    instructions: str | None = Field(default=None, max_length=16000)
+    shared_context: str | None = Field(default=None, max_length=32000)
+    metadata: dict[str, Any] = Field(default_factory=dict)
+
+    @field_validator("workspace_id", "name")
+    @classmethod
+    def _validate_non_blank(cls, value: str) -> str:
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("Field must not be empty or whitespace only.")
+        return stripped
+
+
+class UpdateProjectRequest(BaseModel):
+    """Partial update payload for ``PATCH /v1/projects/{project_id}``."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str | None = Field(default=None, min_length=1, max_length=255)
+    description: str | None = Field(default=None, max_length=4000)
+    instructions: str | None = Field(default=None, max_length=16000)
+    shared_context: str | None = Field(default=None, max_length=32000)
+    metadata: dict[str, Any] | None = None
+
+    @field_validator("name")
+    @classmethod
+    def _validate_name(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("name must not be empty or whitespace only.")
+        return stripped
+
+    @model_validator(mode="after")
+    def _validate_patch_fields(self) -> UpdateProjectRequest:
+        if not self.model_fields_set:
+            raise ValueError("At least one updatable field must be provided.")
+        if "name" in self.model_fields_set and self.name is None:
+            raise ValueError("name cannot be set to null.")
+        if "metadata" in self.model_fields_set and self.metadata is None:
+            raise ValueError("metadata cannot be set to null.")
+        return self
+
+
+class ProjectResponse(BaseModel):
+    """Project resource payload."""
+
+    id: str
+    workspace_id: str
+    name: str
+    description: str | None = None
+    instructions: str | None = None
+    shared_context: str | None = None
+    status: Literal["active", "archived"]
+    created_at: datetime
+    updated_at: datetime
+    archived_at: datetime | None = None
+    metadata: dict[str, Any] = Field(default_factory=dict)
+
+
+class ProjectDetailResponse(ProjectResponse):
+    """Project summary with conversation counts."""
+
+    conversation_count: int = 0
+    active_conversation_count: int = 0
+
+
+class ProjectListResponse(BaseModel):
+    """Paginated project listing."""
+
+    items: list[ProjectDetailResponse]
+    total: int
+    limit: int
+    offset: int
+
+
+class AssignConversationProjectRequest(BaseModel):
+    """Request payload for ``PUT /v1/conversations/{conversation_id}/project``."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    project_id: str = Field(..., min_length=1, max_length=64)
+
+    @field_validator("project_id")
+    @classmethod
+    def _validate_project_id(cls, value: str) -> str:
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("project_id must not be empty or whitespace only.")
+        return stripped

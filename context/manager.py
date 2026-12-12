@@ -19,6 +19,38 @@ from .estimator import EstimationMode, TokenEstimator
 DEFAULT_DEEP_AGENTS_BUILTIN_TOOL_OVERHEAD_TOKENS = 2900
 
 
+def compose_system_prompt(
+    base_system_prompt: str,
+    *,
+    project_name: str | None = None,
+    project_instructions: str | None = None,
+    project_shared_context: str | None = None,
+) -> str:
+    """Append delimited project instructions and shared context without modifying the base prompt."""
+    clean_inst = (project_instructions or "").strip()
+    clean_ctx = (project_shared_context or "").strip()
+    if not clean_inst and not clean_ctx:
+        return base_system_prompt
+
+    sections: list[str] = []
+    if base_system_prompt:
+        sections.append(base_system_prompt)
+
+    clean_name = (project_name or "").strip()
+    header = (
+        f"## Project Context ({clean_name})"
+        if clean_name
+        else "## Project Context"
+    )
+    project_parts: list[str] = [header]
+    if clean_inst:
+        project_parts.append(f"### Project Instructions\n{clean_inst}")
+    if clean_ctx:
+        project_parts.append(f"### Shared Context\n{clean_ctx}")
+    sections.append("\n\n".join(project_parts))
+    return "\n\n".join(sections)
+
+
 class ContextBudgetError(ValueError):
     """Raised when required non-history context exceeds model capacity."""
 
@@ -102,6 +134,11 @@ class ContextAssembly:
     rationale: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     history_messages_available: int = 0
+    effective_system_prompt: str = ""
+    workspace_id: str | None = None
+    project_id: str | None = None
+    project_context_included: bool = False
+    project_context_tokens: int = 0
 
     def to_history_payload(self) -> list[dict[str, str]]:
         """Return only selected prior history messages for ``ModelGateway.run_agent``."""
@@ -116,9 +153,17 @@ class ContextAssembly:
         conversation_id: str | None = None,
         provider: str | None = None,
         model_id: str | None = None,
+        workspace_id: str | None = None,
+        project_id: str | None = None,
     ) -> dict[str, Any]:
         """Return privacy-safe context diagnostics (never includes full message bodies)."""
+        resolved_ws = workspace_id if workspace_id is not None else self.workspace_id
+        resolved_proj = project_id if project_id is not None else self.project_id
         return {
+            "workspace_id": resolved_ws,
+            "project_id": resolved_proj,
+            "project_context_included": self.project_context_included,
+            "project_context_tokens": self.project_context_tokens,
             "conversation_id": conversation_id,
             "selected_provider": provider,
             "selected_model": model_id,
@@ -221,8 +266,13 @@ class ContextManager:
         tools: Sequence[BaseTool | Callable[..., Any] | dict[str, Any]] | None = None,
         tool_schema_tokens: int | None = None,
         requested_output_tokens: int | None = None,
+        workspace_id: str | None = None,
+        project_id: str | None = None,
+        project_name: str | None = None,
+        project_instructions: str | None = None,
+        project_shared_context: str | None = None,
     ) -> ContextAssembly:
-        """Budget and assemble system instructions, recent history, and current input."""
+        """Budget and assemble system instructions, project context, history, and current input."""
         if not current_input or not current_input.strip():
             raise ValueError("current_input must be non-empty.")
 
@@ -253,9 +303,31 @@ class ContextManager:
 
         total_context_budget = effective_input_budget + reserved_output + safety_margin
 
-        sys_est = self.estimator.estimate_message(
-            "system", system_prompt, model_id=model_id
-        ) if system_prompt else self.estimator.estimate_text("", model_id=model_id)
+        effective_system_prompt = compose_system_prompt(
+            system_prompt,
+            project_name=project_name,
+            project_instructions=project_instructions,
+            project_shared_context=project_shared_context,
+        )
+        project_context_included = effective_system_prompt != system_prompt
+
+        base_sys_est = (
+            self.estimator.estimate_message("system", system_prompt, model_id=model_id)
+            if system_prompt
+            else self.estimator.estimate_text("", model_id=model_id)
+        )
+        sys_est = (
+            self.estimator.estimate_message(
+                "system", effective_system_prompt, model_id=model_id
+            )
+            if effective_system_prompt
+            else self.estimator.estimate_text("", model_id=model_id)
+        )
+        project_context_tokens = (
+            max(0, sys_est.tokens - base_sys_est.tokens)
+            if project_context_included
+            else 0
+        )
 
         if tool_schema_tokens is not None:
             resolved_tool_tokens = max(0, tool_schema_tokens)
@@ -392,8 +464,8 @@ class ContextManager:
         )
 
         final_messages: list[dict[str, str]] = []
-        if system_prompt:
-            final_messages.append({"role": "system", "content": system_prompt})
+        if effective_system_prompt:
+            final_messages.append({"role": "system", "content": effective_system_prompt})
         for msg in selected_history:
             final_messages.append({"role": msg.role, "content": msg.content})
         final_messages.append({"role": "user", "content": current_input})
@@ -407,8 +479,9 @@ class ContextManager:
             f"Model {model_spec.model_key} context_window={context_window}, "
             f"reserved_output={reserved_output}, safety_margin={safety_margin}, "
             f"effective_input_budget={effective_input_budget}.",
-            f"Fixed overhead: system={sys_est.tokens}, tools={resolved_tool_tokens}, "
-            f"current_input={current_est.tokens}, priming={self.estimator.priming_tokens} "
+            f"Fixed overhead: system={sys_est.tokens} (project_context={project_context_tokens}), "
+            f"tools={resolved_tool_tokens}, current_input={current_est.tokens}, "
+            f"priming={self.estimator.priming_tokens} "
             f"(remaining_for_history={remaining_for_history}).",
             f"Selected {len(selected_history)}/{len(ordered_history)} history message(s) "
             f"({used_history_tokens} tokens); excluded {len(all_excluded)} message(s).",
@@ -434,4 +507,9 @@ class ContextManager:
             rationale=rationale,
             warnings=warnings,
             history_messages_available=len(ordered_history),
+            effective_system_prompt=effective_system_prompt,
+            workspace_id=workspace_id,
+            project_id=project_id,
+            project_context_included=project_context_included,
+            project_context_tokens=project_context_tokens,
         )

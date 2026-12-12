@@ -21,6 +21,13 @@ from db import (
     ConversationArchivedError,
     ConversationNotFoundError,
     ConversationRepository,
+    CrossWorkspaceAssociationError,
+    ProjectArchivedError,
+    ProjectConflictError,
+    ProjectNotFoundError,
+    WorkspaceArchivedError,
+    WorkspaceConflictError,
+    WorkspaceNotFoundError,
 )
 from gateway import GatewayError, ModelGateway, redact_gateway_secrets
 
@@ -183,6 +190,13 @@ def create_app(
     for exc_cls in (
         ConversationNotFoundError,
         ConversationArchivedError,
+        WorkspaceNotFoundError,
+        WorkspaceArchivedError,
+        WorkspaceConflictError,
+        ProjectNotFoundError,
+        ProjectArchivedError,
+        ProjectConflictError,
+        CrossWorkspaceAssociationError,
         ContextLimitExceededError,
         ContextBudgetError,
         GatewayError,

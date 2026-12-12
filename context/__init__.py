@@ -9,6 +9,7 @@ from .manager import (
     ContextManager,
     ContextMessage,
     ExcludedMessage,
+    compose_system_prompt,
 )
 
 __all__ = [
@@ -22,4 +23,5 @@ __all__ = [
     "ExcludedMessage",
     "TokenEstimate",
     "TokenEstimator",
+    "compose_system_prompt",
 ]

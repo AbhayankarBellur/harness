@@ -13,18 +13,19 @@ A progressive, production-structured AI agent harness built from first principle
 | **P2** | `p2-complete` | API Foundation | FastAPI + Uvicorn HTTP layer (`/health`, `/health/ready`, `/v1/agent/run`), OpenAPI docs, `X-Request-ID`, structured JSON logging, worker-thread execution + API timeout mapping. | [`docs/P2_API_FOUNDATION.md`](docs/P2_API_FOUNDATION.md) |
 | **P3** | `p3-complete` | Conversation Management | SQLite + SQLAlchemy 2.x + Alembic migrations, `ConversationRepository`, per-conversation locking, `/v1/conversations` CRUD & multi-turn context persistence across restarts. | [`docs/P3_CONVERSATION_MANAGEMENT.md`](docs/P3_CONVERSATION_MANAGEMENT.md) |
 | **P4** | `p4-complete` | Initial Context Management | `TokenEstimator` (`tiktoken` + conservative fallback), `ContextManager` model-aware budgeting, coherent pair selection, two-step routing + assembly, privacy-safe `metadata.context` diagnostics. | [`docs/P4_CONTEXT_MANAGEMENT.md`](docs/P4_CONTEXT_MANAGEMENT.md) |
+| **P5** | `p5-complete` | Projects & Workspace Management | `WorkspaceORM` & `ProjectORM` hierarchy (`Workspace → Projects → Conversations → Messages`), non-destructive `0002` migration (`ws-default` backfill), strict read-only project archival, composite cross-workspace FKs, snapshot prompt composition (`compose_system_prompt`), workspace/project REST endpoints. | [`docs/P5_PROJECTS_WORKSPACES.md`](docs/P5_PROJECTS_WORKSPACES.md) |
 
-### End-to-End Architecture (P0 → P4)
+### End-to-End Architecture (P0 → P5)
 
 ```mermaid
 flowchart TD
-    Client["API Client"] --> API["FastAPI Layer (api/) — /health, /health/ready, /v1/agent/run, /v1/conversations"]
+    Client["API Client"] --> API["FastAPI Layer (api/) — /health, /v1/workspaces, /v1/projects, /v1/conversations"]
     API --> Service["AgentAPIService + ConversationLockManager"]
-    Service --> DB[("SQLite / PostgreSQL (db/ + migrations/)")]
+    Service --> DB[("SQLite / PostgreSQL (db/ + migrations/ 0002)")]
     Service -->|"Step 1: resolve_decision()"| GW["ModelGateway (gateway/)"]
     GW --> Router["Deterministic / Semantic / Hybrid Routers + ModelRegistry"]
-    Service -->|"Step 2: assemble(ModelSpec, history)"| Ctx["ContextManager + TokenEstimator (context/)"]
-    Ctx -->|"Step 3: run_agent(decision, selected_history)"| GW
+    Service -->|"Step 2: assemble(ModelSpec, history, ProjectSnapshot)"| Ctx["ContextManager + compose_system_prompt (context/)"]
+    Ctx -->|"Step 3: run_agent(decision, selected_history, system_prompt)"| GW
     GW --> P0["Deep Agents Runtime + LifecycleTraceCallback (runtime/deep-agents/)"]
     P0 --> Providers["Local vLLM (Qwen2.5-1.5B-Instruct-AWQ) / OpenRouter"]
 ```
@@ -41,7 +42,7 @@ Copy-Item .env.example .env
 # 3. Apply database migrations
 uv run alembic upgrade head
 
-# 4. Run all P0–P4 offline unit tests (61 passed)
+# 4. Run all P0–P5 offline unit tests (70 passed)
 uv run pytest -v
 
 # 5. Start the FastAPI server (defaults to 127.0.0.1:8080)
@@ -58,6 +59,7 @@ uv run python -m api
 4. [Phase 2 — API Foundation Architecture & Handover](#phase-2--api-foundation-architecture--handover)
 5. [Phase 3 — Conversation Management Architecture & Handover](#phase-3--conversation-management-architecture--handover)
 6. [Phase 4 — Initial Context Management Architecture & Handover](#phase-4--initial-context-management-architecture--handover)
+7. [Phase 5 — Projects & Workspace Management Architecture & Handover](#phase-5--projects--workspace-management-architecture--handover)
 
 ---
 
@@ -1074,6 +1076,57 @@ Captured Turn 4 `metadata.context` payload:
 uv run alembic upgrade head
 
 # Run all P0, P1, P2, P3, and P4 offline tests
+uv run pytest -v
+
+# Start the FastAPI server
+uv run python -m api
+```
+
+---
+
+<a id="phase-5--projects--workspace-management-architecture--handover"></a>
+## Phase 5 — Projects & Workspace Management Architecture & Handover
+
+> Source: [`docs/P5_PROJECTS_WORKSPACES.md`](docs/P5_PROJECTS_WORKSPACES.md) · Tag: `p5-complete`
+
+### 1. Architecture & Hierarchy
+
+P5 adds persistent workspaces and projects above P3/P4 conversations while preserving full backwards compatibility for standalone conversations:
+
+- **Hierarchy:** `Workspace` (`ws-default` or user-created `ws-...`) → `Project` (`proj-...`, with persistent `instructions` & `shared_context`) → `Conversation` (`conv-...`, optional `project_id`) → `Messages`.
+- **Workspace Isolation:** Enforced as application- and database-level data scoping (`workspace_id` FKs and composite `fk_conversations_project_same_workspace` constraint preventing cross-workspace conversation-to-project links). Authentication and multi-user access control remain deferred to later milestones.
+- **Strictly Read-Only Project Archival:** `POST /v1/projects/{id}/archive` sets `status="archived"` and `archived_at`. Archived projects reject edits (`PATCH`), new associations (`PUT`), and new conversation turns (`POST .../messages`) with `409 project_archived`, while preserving readable history and allowing conversation disassociation (`DELETE .../project`) to continue standalone.
+
+### 2. Database Migration (`0001 -> 0002`)
+
+- [`migrations/versions/0002_workspaces_and_projects.py`](migrations/versions/0002_workspaces_and_projects.py) creates `workspaces` and `projects`, seeds `ws-default`, backfills existing conversations to `workspace_id='ws-default'` and `project_id=None`, and preserves existing `conversations` and `messages` rows.
+- [`migrations/env.py`](migrations/env.py) disables SQLite `PRAGMA foreign_keys=OFF` outside `context.begin_transaction()`, runs `PRAGMA foreign_key_check` after commit, and restores `PRAGMA foreign_keys=ON` inside `try ... finally`.
+
+### 3. Context & Inference Integration
+
+- [`context/manager.py`](context/manager.py) provides `compose_system_prompt()`, appending delimited `## Project Context`, `### Project Instructions`, and `### Shared Context` sections below verbatim `DEFAULT_SYSTEM_PROMPT`.
+- `ConversationRepository.begin_user_turn_snapshot()` snapshots `ProjectDTO` inside the per-conversation turn lock and transaction so token budgeting in `ContextManager` and runtime execution in `ModelGateway.run_agent(..., system_prompt=...)` always see the exact same prompt string (`effective_system_prompt`).
+- Oversized composed prompts raise `ContextBudgetError` (`422 context_budget_exceeded`) without silently truncating project instructions or bypassing context windows.
+
+### 4. API Endpoints Added
+
+- `GET /v1/workspaces` · `POST /v1/workspaces` · `GET /v1/workspaces/{workspace_id}`
+- `POST /v1/projects` · `GET /v1/projects` · `GET /v1/projects/{project_id}` · `PATCH /v1/projects/{project_id}` · `POST /v1/projects/{project_id}/archive` · `GET /v1/projects/{project_id}/conversations`
+- `PUT /v1/conversations/{conversation_id}/project` · `DELETE /v1/conversations/{conversation_id}/project`
+- Updated `POST /v1/conversations` (`workspace_id`, `project_id`) & `GET /v1/conversations` (`workspace_id`, `project_id` query filters).
+
+### 5. Test Results & Live Verification
+
+- **Offline Suite:** `70 passed, 1 deselected` (`tests/test_projects_workspaces_unit.py`: `9` passed + all `61` P0–P4 regression tests).
+- **Live Local vLLM Verification (`Qwen/Qwen2.5-1.5B-Instruct-AWQ`):** Project `proj-7319f26d8107` (`Shared Context: "Widget-X unit price is 250."`, `project_context_tokens=55`) supplied shared pricing across two isolated conversations (`conv-a936517b60e4` → `3000`, `conv-3b8f547ef6cf` → `1000`) and persisted cleanly across API restart (`conv-a936517b60e4` Turn 2 → `5000`).
+
+### 6. Startup & Testing Commands (P5)
+
+```powershell
+# Apply P5 database migrations
+uv run alembic upgrade head
+
+# Run complete P0-P5 offline test suite
 uv run pytest -v
 
 # Start the FastAPI server

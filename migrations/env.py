@@ -54,14 +54,38 @@ def run_migrations_online() -> None:
     )
 
     with connectable.connect() as connection:
-        context.configure(
-            connection=connection,
-            target_metadata=target_metadata,
-            render_as_batch=url.startswith("sqlite"),
-        )
+        is_sqlite = url.startswith("sqlite")
+        if is_sqlite:
+            # SQLite ignores PRAGMA foreign_keys changes inside an open transaction.
+            # Disable outside the migration transaction so batch_alter_table rebuilds
+            # do not cascade-delete child rows, then verify and restore in finally.
+            connection.exec_driver_sql("PRAGMA foreign_keys=OFF")
+            if connection.in_transaction():
+                connection.commit()
 
-        with context.begin_transaction():
-            context.run_migrations()
+        try:
+            context.configure(
+                connection=connection,
+                target_metadata=target_metadata,
+                render_as_batch=is_sqlite,
+            )
+
+            with context.begin_transaction():
+                context.run_migrations()
+
+            if is_sqlite:
+                if connection.in_transaction():
+                    connection.commit()
+                violations = connection.exec_driver_sql("PRAGMA foreign_key_check").fetchall()
+                if violations:
+                    raise RuntimeError(
+                        f"SQLite foreign_key_check detected integrity violations: {violations!r}"
+                    )
+        finally:
+            if is_sqlite:
+                if connection.in_transaction():
+                    connection.rollback()
+                connection.exec_driver_sql("PRAGMA foreign_keys=ON")
 
 
 if context.is_offline_mode():

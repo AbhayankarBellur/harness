@@ -19,11 +19,16 @@ from context import (
     ContextMessage,
 )
 from db import (
+    DEFAULT_WORKSPACE_ID,
     ConversationDTO,
     ConversationLockManager,
     ConversationNotFoundError,
     ConversationRepository,
     MessageDTO,
+    ProjectDTO,
+    ProjectNotFoundError,
+    WorkspaceDTO,
+    WorkspaceNotFoundError,
     create_db_engine,
     create_session_factory,
     run_migrations,
@@ -44,18 +49,28 @@ from .schemas import (
     AgentExecutionMetadata,
     AgentRunRequest,
     AgentRunResponse,
+    AssignConversationProjectRequest,
     ComponentStatus,
     ContextDiagnostics,
     ConversationDetailResponse,
     ConversationListResponse,
     ConversationResponse,
     CreateConversationRequest,
+    CreateProjectRequest,
+    CreateWorkspaceRequest,
     HealthResponse,
     MessageItem,
     MessageListResponse,
+    ProjectDetailResponse,
+    ProjectListResponse,
+    ProjectResponse,
     ReadinessResponse,
     SendMessageRequest,
     SendMessageResponse,
+    UpdateProjectRequest,
+    WorkspaceDetailResponse,
+    WorkspaceListResponse,
+    WorkspaceResponse,
 )
 
 
@@ -69,9 +84,76 @@ def _sanitize_value(value: Any) -> Any:
     return value
 
 
+def _to_workspace_response(dto: WorkspaceDTO) -> WorkspaceResponse:
+    return WorkspaceResponse(
+        id=dto.id,
+        slug=dto.slug,
+        name=dto.name,
+        description=dto.description,
+        status=dto.status,  # type: ignore[arg-type]
+        is_default=dto.is_default,
+        created_at=dto.created_at,
+        updated_at=dto.updated_at,
+        metadata=_sanitize_value(dto.metadata),
+    )
+
+
+def _to_workspace_detail(dto: WorkspaceDTO) -> WorkspaceDetailResponse:
+    return WorkspaceDetailResponse(
+        id=dto.id,
+        slug=dto.slug,
+        name=dto.name,
+        description=dto.description,
+        status=dto.status,  # type: ignore[arg-type]
+        is_default=dto.is_default,
+        created_at=dto.created_at,
+        updated_at=dto.updated_at,
+        metadata=_sanitize_value(dto.metadata),
+        project_count=dto.project_count,
+        active_project_count=dto.active_project_count,
+        conversation_count=dto.conversation_count,
+    )
+
+
+def _to_project_response(dto: ProjectDTO) -> ProjectResponse:
+    return ProjectResponse(
+        id=dto.id,
+        workspace_id=dto.workspace_id,
+        name=dto.name,
+        description=dto.description,
+        instructions=dto.instructions,
+        shared_context=dto.shared_context,
+        status=dto.status,  # type: ignore[arg-type]
+        created_at=dto.created_at,
+        updated_at=dto.updated_at,
+        archived_at=dto.archived_at,
+        metadata=_sanitize_value(dto.metadata),
+    )
+
+
+def _to_project_detail(dto: ProjectDTO) -> ProjectDetailResponse:
+    return ProjectDetailResponse(
+        id=dto.id,
+        workspace_id=dto.workspace_id,
+        name=dto.name,
+        description=dto.description,
+        instructions=dto.instructions,
+        shared_context=dto.shared_context,
+        status=dto.status,  # type: ignore[arg-type]
+        created_at=dto.created_at,
+        updated_at=dto.updated_at,
+        archived_at=dto.archived_at,
+        metadata=_sanitize_value(dto.metadata),
+        conversation_count=dto.conversation_count,
+        active_conversation_count=dto.active_conversation_count,
+    )
+
+
 def _to_conversation_response(dto: ConversationDTO) -> ConversationResponse:
     return ConversationResponse(
         id=dto.id,
+        workspace_id=dto.workspace_id,
+        project_id=dto.project_id,
         title=dto.title,
         status=dto.status,  # type: ignore[arg-type]
         created_at=dto.created_at,
@@ -84,6 +166,8 @@ def _to_conversation_response(dto: ConversationDTO) -> ConversationResponse:
 def _to_conversation_detail(dto: ConversationDTO) -> ConversationDetailResponse:
     return ConversationDetailResponse(
         id=dto.id,
+        workspace_id=dto.workspace_id,
+        project_id=dto.project_id,
         title=dto.title,
         status=dto.status,  # type: ignore[arg-type]
         created_at=dto.created_at,
@@ -155,6 +239,7 @@ class AgentAPIService:
             engine = create_db_engine(self.settings.database_url)
             self._owned_engine = engine
             self.repository = ConversationRepository(create_session_factory(engine))
+            self.repository.ensure_default_workspace()
 
         self.initialized = True
 
@@ -387,6 +472,8 @@ class AgentAPIService:
         requested_output_tokens: int | None,
         conversation_id: str | None,
         request_id: str,
+        workspace_id: str | None = None,
+        project: ProjectDTO | None = None,
     ) -> tuple[ContextAssembly, ContextDiagnostics]:
         ctx_history = [
             ContextMessage(
@@ -405,18 +492,29 @@ class AgentAPIService:
             system_prompt=deep_agents_runtime.DEFAULT_SYSTEM_PROMPT,
             tool_schema_tokens=DEFAULT_DEEP_AGENTS_BUILTIN_TOOL_OVERHEAD_TOKENS,
             requested_output_tokens=requested_output_tokens,
+            workspace_id=workspace_id,
+            project_id=project.id if project is not None else None,
+            project_name=project.name if project is not None else None,
+            project_instructions=project.instructions if project is not None else None,
+            project_shared_context=project.shared_context if project is not None else None,
         )
         obs = assembly.to_observability_dict(
             conversation_id=conversation_id,
             provider=model_spec.provider,
             model_id=model_spec.model_id,
+            workspace_id=workspace_id,
+            project_id=project.id if project is not None else None,
         )
-        # Privacy-safe context observability log (never includes message bodies)
+        # Privacy-safe context observability log (never includes message bodies or project text)
         self._logger.info(
             json.dumps(
                 {
                     "event": "context_assembled",
                     "request_id": request_id,
+                    "workspace_id": obs["workspace_id"],
+                    "project_id": obs["project_id"],
+                    "project_context_included": obs["project_context_included"],
+                    "project_context_tokens": obs["project_context_tokens"],
                     "conversation_id": conversation_id,
                     "provider": model_spec.provider,
                     "model": model_spec.model_id,
@@ -529,6 +627,8 @@ class AgentAPIService:
             repo.create_conversation,
             title=request.title,
             metadata=request.metadata,
+            workspace_id=request.workspace_id,
+            project_id=request.project_id,
         )
         return _to_conversation_response(dto)
 
@@ -538,6 +638,8 @@ class AgentAPIService:
         limit: int | None = None,
         offset: int = 0,
         status_filter: str | None = None,
+        workspace_id: str | None = None,
+        project_id: str | None = None,
     ) -> ConversationListResponse:
         repo = self._require_repository()
         resolved_limit = (
@@ -548,6 +650,8 @@ class AgentAPIService:
             limit=resolved_limit,
             offset=offset,
             status=status_filter,
+            workspace_id=workspace_id,
+            project_id=project_id,
         )
         return ConversationListResponse(
             items=[_to_conversation_detail(item) for item in items],
@@ -555,6 +659,176 @@ class AgentAPIService:
             limit=resolved_limit,
             offset=offset,
         )
+
+    # -----------------------------------------------------------------------
+    # P5 Workspaces & Projects operations
+    # -----------------------------------------------------------------------
+
+    async def create_workspace(
+        self, request: CreateWorkspaceRequest
+    ) -> WorkspaceResponse:
+        repo = self._require_repository()
+        dto = await asyncio.to_thread(
+            repo.create_workspace,
+            name=request.name,
+            slug=request.slug,
+            description=request.description,
+            metadata=request.metadata,
+        )
+        return _to_workspace_response(dto)
+
+    async def list_workspaces(
+        self,
+        *,
+        limit: int | None = None,
+        offset: int = 0,
+        status_filter: str | None = None,
+    ) -> WorkspaceListResponse:
+        repo = self._require_repository()
+        resolved_limit = (
+            limit if limit is not None else self.settings.default_conversation_page_limit
+        )
+        items, total = await asyncio.to_thread(
+            repo.list_workspaces,
+            limit=resolved_limit,
+            offset=offset,
+            status=status_filter,
+        )
+        return WorkspaceListResponse(
+            items=[_to_workspace_detail(item) for item in items],
+            total=total,
+            limit=resolved_limit,
+            offset=offset,
+        )
+
+    async def get_workspace(self, workspace_id: str) -> WorkspaceDetailResponse:
+        repo = self._require_repository()
+        dto = await asyncio.to_thread(repo.get_workspace, workspace_id)
+        if dto is None:
+            raise WorkspaceNotFoundError(workspace_id)
+        return _to_workspace_detail(dto)
+
+    async def create_project(
+        self, request: CreateProjectRequest
+    ) -> ProjectResponse:
+        repo = self._require_repository()
+        dto = await asyncio.to_thread(
+            repo.create_project,
+            workspace_id=request.workspace_id,
+            name=request.name,
+            description=request.description,
+            instructions=request.instructions,
+            shared_context=request.shared_context,
+            metadata=request.metadata,
+        )
+        return _to_project_response(dto)
+
+    async def list_projects(
+        self,
+        *,
+        workspace_id: str | None = None,
+        status_filter: str | None = None,
+        limit: int | None = None,
+        offset: int = 0,
+    ) -> ProjectListResponse:
+        repo = self._require_repository()
+        resolved_limit = (
+            limit if limit is not None else self.settings.default_conversation_page_limit
+        )
+        items, total = await asyncio.to_thread(
+            repo.list_projects,
+            workspace_id=workspace_id,
+            status=status_filter,
+            limit=resolved_limit,
+            offset=offset,
+        )
+        return ProjectListResponse(
+            items=[_to_project_detail(item) for item in items],
+            total=total,
+            limit=resolved_limit,
+            offset=offset,
+        )
+
+    async def get_project(self, project_id: str) -> ProjectDetailResponse:
+        repo = self._require_repository()
+        dto = await asyncio.to_thread(repo.get_project, project_id)
+        if dto is None:
+            raise ProjectNotFoundError(project_id)
+        return _to_project_detail(dto)
+
+    async def update_project(
+        self, project_id: str, request: UpdateProjectRequest
+    ) -> ProjectResponse:
+        repo = self._require_repository()
+        updates = {
+            field_name: getattr(request, field_name)
+            for field_name in request.model_fields_set
+        }
+        dto = await asyncio.to_thread(
+            repo.update_project,
+            project_id,
+            updates=updates,
+        )
+        return _to_project_response(dto)
+
+    async def archive_project(self, project_id: str) -> ProjectResponse:
+        repo = self._require_repository()
+        dto = await asyncio.to_thread(repo.archive_project, project_id)
+        return _to_project_response(dto)
+
+    async def list_project_conversations(
+        self,
+        project_id: str,
+        *,
+        limit: int | None = None,
+        offset: int = 0,
+        status_filter: str | None = None,
+    ) -> ConversationListResponse:
+        repo = self._require_repository()
+        resolved_limit = (
+            limit if limit is not None else self.settings.default_conversation_page_limit
+        )
+        items, total = await asyncio.to_thread(
+            repo.list_project_conversations,
+            project_id,
+            limit=resolved_limit,
+            offset=offset,
+            status=status_filter,
+        )
+        return ConversationListResponse(
+            items=[_to_conversation_detail(item) for item in items],
+            total=total,
+            limit=resolved_limit,
+            offset=offset,
+        )
+
+    async def assign_conversation_project(
+        self,
+        conversation_id: str,
+        request: AssignConversationProjectRequest,
+    ) -> ConversationDetailResponse:
+        repo = self._require_repository()
+
+        def _assign() -> ConversationDTO:
+            with self.lock_manager.acquire(conversation_id):
+                return repo.assign_conversation_project(
+                    conversation_id, project_id=request.project_id
+                )
+
+        dto = await asyncio.to_thread(_assign)
+        return _to_conversation_detail(dto)
+
+    async def remove_conversation_project(
+        self, conversation_id: str
+    ) -> ConversationDetailResponse:
+        repo = self._require_repository()
+
+        def _remove() -> ConversationDTO:
+            with self.lock_manager.acquire(conversation_id):
+                return repo.remove_conversation_project(conversation_id)
+
+        dto = await asyncio.to_thread(_remove)
+        return _to_conversation_detail(dto)
 
     async def get_conversation(
         self, conversation_id: str
@@ -624,12 +898,15 @@ class AgentAPIService:
 
         def _execute_turn() -> tuple[MessageDTO, MessageDTO, Any, int, ContextDiagnostics]:
             with self.lock_manager.acquire(conversation_id):
-                user_msg, prior_history = repo.begin_user_turn(
+                snapshot = repo.begin_user_turn_snapshot(
                     conversation_id,
                     content=request.content,
                     metadata=request.metadata,
                     max_history_messages=self.settings.max_history_messages,
                 )
+                user_msg = snapshot.user_message
+                prior_history = snapshot.prior_history
+                project_snapshot = snapshot.project
                 try:
                     # Step 1: Resolve eligible model / routing decision
                     decision = gateway.resolve_decision(
@@ -638,7 +915,7 @@ class AgentAPIService:
                         strategy=request.strategy,
                         requirements=requirements,
                     )
-                    # Step 2: Assemble model-aware context for the selected model
+                    # Step 2: Assemble model-aware context for the selected model & snapshotted project
                     assembly, diagnostics = self._assemble_context_for_decision(
                         current_input=request.content,
                         history=prior_history,
@@ -646,12 +923,20 @@ class AgentAPIService:
                         requested_output_tokens=request.max_output_tokens,
                         conversation_id=conversation_id,
                         request_id=request_id,
+                        workspace_id=snapshot.workspace_id,
+                        project=project_snapshot,
                     )
                     history_payload = assembly.to_history_payload()
-                    # Step 3: Execute through gateway using the exact selected decision
+                    effective_prompt = (
+                        assembly.effective_system_prompt
+                        if assembly.project_context_included
+                        else None
+                    )
+                    # Step 3: Execute through gateway with the exact budgeted system prompt
                     gw_result = gateway.run_agent(
                         request.content,
                         history=history_payload,
+                        system_prompt=effective_prompt,
                         decision=decision,
                         timeout=timeout_s,
                         max_tokens=request.max_output_tokens,
@@ -675,6 +960,10 @@ class AgentAPIService:
                     "tool_invoked": gw_result.record.tool_invoked,
                     "invoked_tool_names": list(gw_result.record.invoked_tool_names),
                     "context": {
+                        "workspace_id": diagnostics.workspace_id,
+                        "project_id": diagnostics.project_id,
+                        "project_context_included": diagnostics.project_context_included,
+                        "project_context_tokens": diagnostics.project_context_tokens,
                         "estimated_input_tokens": diagnostics.estimated_input_tokens,
                         "history_selected": diagnostics.history_messages_selected,
                         "history_excluded": diagnostics.history_messages_excluded,

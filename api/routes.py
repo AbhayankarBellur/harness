@@ -10,16 +10,26 @@ from fastapi.responses import JSONResponse
 from .schemas import (
     AgentRunRequest,
     AgentRunResponse,
+    AssignConversationProjectRequest,
     ConversationDetailResponse,
     ConversationListResponse,
     ConversationResponse,
     CreateConversationRequest,
+    CreateProjectRequest,
+    CreateWorkspaceRequest,
     ErrorResponse,
     HealthResponse,
     MessageListResponse,
+    ProjectDetailResponse,
+    ProjectListResponse,
+    ProjectResponse,
     ReadinessResponse,
     SendMessageRequest,
     SendMessageResponse,
+    UpdateProjectRequest,
+    WorkspaceDetailResponse,
+    WorkspaceListResponse,
+    WorkspaceResponse,
 )
 from .service import AgentAPIService
 
@@ -93,7 +103,175 @@ async def run_agent(request: Request, body: AgentRunRequest) -> AgentRunResponse
 
 
 # ---------------------------------------------------------------------------
-# P3 Conversation Management routes
+# P5 Workspaces & Projects routes
+# ---------------------------------------------------------------------------
+
+
+@router.get(
+    "/v1/workspaces",
+    response_model=WorkspaceListResponse,
+    tags=["Workspaces"],
+    summary="List workspaces (default workspace first)",
+)
+async def list_workspaces(
+    request: Request,
+    limit: int | None = Query(default=None, ge=1, le=1000),
+    offset: int = Query(default=0, ge=0),
+    status_filter: Literal["active", "archived"] | None = Query(
+        default=None, alias="status"
+    ),
+) -> WorkspaceListResponse:
+    service = _get_service(request)
+    max_limit = service.settings.max_page_limit
+    bounded_limit = min(limit, max_limit) if limit is not None else None
+    return await service.list_workspaces(
+        limit=bounded_limit,
+        offset=offset,
+        status_filter=status_filter,
+    )
+
+
+@router.post(
+    "/v1/workspaces",
+    response_model=WorkspaceResponse,
+    status_code=status.HTTP_201_CREATED,
+    tags=["Workspaces"],
+    summary="Create a new workspace",
+    responses={409: {"model": ErrorResponse, "description": "Workspace slug conflict."}},
+)
+async def create_workspace(
+    request: Request, body: CreateWorkspaceRequest
+) -> WorkspaceResponse:
+    return await _get_service(request).create_workspace(body)
+
+
+@router.get(
+    "/v1/workspaces/{workspace_id}",
+    response_model=WorkspaceDetailResponse,
+    tags=["Workspaces"],
+    summary="Retrieve workspace metadata and resource counts ('default' resolves default workspace)",
+    responses={404: {"model": ErrorResponse, "description": "Workspace not found."}},
+)
+async def get_workspace(
+    request: Request, workspace_id: str
+) -> WorkspaceDetailResponse:
+    return await _get_service(request).get_workspace(workspace_id)
+
+
+@router.post(
+    "/v1/projects",
+    response_model=ProjectResponse,
+    status_code=status.HTTP_201_CREATED,
+    tags=["Projects"],
+    summary="Create a project inside a workspace",
+    responses={
+        404: {"model": ErrorResponse, "description": "Workspace not found."},
+        409: {"model": ErrorResponse, "description": "Duplicate project name or archived workspace."},
+    },
+)
+async def create_project(
+    request: Request, body: CreateProjectRequest
+) -> ProjectResponse:
+    return await _get_service(request).create_project(body)
+
+
+@router.get(
+    "/v1/projects",
+    response_model=ProjectListResponse,
+    tags=["Projects"],
+    summary="List projects optionally filtered by workspace or lifecycle status",
+)
+async def list_projects(
+    request: Request,
+    workspace_id: str | None = Query(default=None),
+    status_filter: Literal["active", "archived"] | None = Query(
+        default=None, alias="status"
+    ),
+    limit: int | None = Query(default=None, ge=1, le=1000),
+    offset: int = Query(default=0, ge=0),
+) -> ProjectListResponse:
+    service = _get_service(request)
+    max_limit = service.settings.max_page_limit
+    bounded_limit = min(limit, max_limit) if limit is not None else None
+    return await service.list_projects(
+        workspace_id=workspace_id,
+        status_filter=status_filter,
+        limit=bounded_limit,
+        offset=offset,
+    )
+
+
+@router.get(
+    "/v1/projects/{project_id}",
+    response_model=ProjectDetailResponse,
+    tags=["Projects"],
+    summary="Retrieve project metadata, instructions, shared context, and counts",
+    responses={404: {"model": ErrorResponse, "description": "Project not found."}},
+)
+async def get_project(
+    request: Request, project_id: str
+) -> ProjectDetailResponse:
+    return await _get_service(request).get_project(project_id)
+
+
+@router.patch(
+    "/v1/projects/{project_id}",
+    response_model=ProjectResponse,
+    tags=["Projects"],
+    summary="Update metadata, instructions, or shared context of an active project",
+    responses={
+        404: {"model": ErrorResponse, "description": "Project not found."},
+        409: {"model": ErrorResponse, "description": "Project is archived or name conflicts."},
+    },
+)
+async def update_project(
+    request: Request, project_id: str, body: UpdateProjectRequest
+) -> ProjectResponse:
+    return await _get_service(request).update_project(project_id, body)
+
+
+@router.post(
+    "/v1/projects/{project_id}/archive",
+    response_model=ProjectResponse,
+    tags=["Projects"],
+    summary="Archive a project while preserving existing conversations and messages",
+    responses={404: {"model": ErrorResponse, "description": "Project not found."}},
+)
+async def archive_project(
+    request: Request, project_id: str
+) -> ProjectResponse:
+    return await _get_service(request).archive_project(project_id)
+
+
+@router.get(
+    "/v1/projects/{project_id}/conversations",
+    response_model=ConversationListResponse,
+    tags=["Projects"],
+    summary="List conversations belonging to a project",
+    responses={404: {"model": ErrorResponse, "description": "Project not found."}},
+)
+async def list_project_conversations(
+    request: Request,
+    project_id: str,
+    limit: int | None = Query(default=None, ge=1, le=1000),
+    offset: int = Query(default=0, ge=0),
+    status_filter: Literal["active", "archived"] | None = Query(
+        default=None, alias="status"
+    ),
+) -> ConversationListResponse:
+    service = _get_service(request)
+    max_limit = service.settings.max_page_limit
+    bounded_limit = min(limit, max_limit) if limit is not None else None
+    return await service.list_project_conversations(
+        project_id,
+        limit=bounded_limit,
+        offset=offset,
+        status_filter=status_filter,
+    )
+
+
+# ---------------------------------------------------------------------------
+# P3/P5 Conversation Management routes
 # ---------------------------------------------------------------------------
 
 
@@ -103,6 +281,10 @@ async def run_agent(request: Request, body: AgentRunRequest) -> AgentRunResponse
     status_code=status.HTTP_201_CREATED,
     tags=["Conversations"],
     summary="Create a new persistent conversation",
+    responses={
+        404: {"model": ErrorResponse, "description": "Workspace or project not found."},
+        409: {"model": ErrorResponse, "description": "Archived target or cross-workspace mismatch."},
+    },
 )
 async def create_conversation(
     request: Request, body: CreateConversationRequest
@@ -123,6 +305,8 @@ async def list_conversations(
     status_filter: Literal["active", "archived"] | None = Query(
         default=None, alias="status"
     ),
+    workspace_id: str | None = Query(default=None),
+    project_id: str | None = Query(default=None),
 ) -> ConversationListResponse:
     service = _get_service(request)
     max_limit = service.settings.max_page_limit
@@ -131,7 +315,41 @@ async def list_conversations(
         limit=bounded_limit,
         offset=offset,
         status_filter=status_filter,
+        workspace_id=workspace_id,
+        project_id=project_id,
     )
+
+
+@router.put(
+    "/v1/conversations/{conversation_id}/project",
+    response_model=ConversationDetailResponse,
+    tags=["Conversations"],
+    summary="Associate an existing conversation with an active project in the same workspace",
+    responses={
+        404: {"model": ErrorResponse, "description": "Conversation or project not found."},
+        409: {"model": ErrorResponse, "description": "Archived resource or cross-workspace mismatch."},
+    },
+)
+async def assign_conversation_project(
+    request: Request, conversation_id: str, body: AssignConversationProjectRequest
+) -> ConversationDetailResponse:
+    return await _get_service(request).assign_conversation_project(conversation_id, body)
+
+
+@router.delete(
+    "/v1/conversations/{conversation_id}/project",
+    response_model=ConversationDetailResponse,
+    tags=["Conversations"],
+    summary="Remove project association from a conversation while keeping its workspace and history",
+    responses={
+        404: {"model": ErrorResponse, "description": "Conversation not found."},
+        409: {"model": ErrorResponse, "description": "Conversation is archived."},
+    },
+)
+async def remove_conversation_project(
+    request: Request, conversation_id: str
+) -> ConversationDetailResponse:
+    return await _get_service(request).remove_conversation_project(conversation_id)
 
 
 @router.get(
@@ -176,9 +394,9 @@ async def list_messages(
     tags=["Conversations"],
     summary="Submit a user message and execute a multi-turn agent response",
     responses={
-        404: {"model": ErrorResponse, "description": "Conversation not found."},
-        409: {"model": ErrorResponse, "description": "Conversation is archived."},
-        422: {"model": ErrorResponse, "description": "Invalid payload or history context limit exceeded."},
+        404: {"model": ErrorResponse, "description": "Conversation or associated project not found."},
+        409: {"model": ErrorResponse, "description": "Conversation or its project is archived."},
+        422: {"model": ErrorResponse, "description": "Invalid payload or history/context budget exceeded."},
         429: {"model": ErrorResponse, "description": "Provider rate limit or call budget exceeded."},
         502: {"model": ErrorResponse, "description": "Upstream provider or semantic classifier failure."},
         503: {"model": ErrorResponse, "description": "No eligible model or provider auth/config unavailable."},

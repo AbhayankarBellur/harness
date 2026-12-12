@@ -11,6 +11,13 @@ from db import (
     ContextLimitExceededError,
     ConversationArchivedError,
     ConversationNotFoundError,
+    CrossWorkspaceAssociationError,
+    ProjectArchivedError,
+    ProjectConflictError,
+    ProjectNotFoundError,
+    WorkspaceArchivedError,
+    WorkspaceConflictError,
+    WorkspaceNotFoundError,
 )
 from gateway import (
     BudgetExceededError,
@@ -91,6 +98,111 @@ def map_exception_to_http(
                     category="not_found",
                     message=redact_gateway_secrets(str(exc)),
                     details={"conversation_id": exc.conversation_id},
+                ),
+            ),
+        )
+
+    if isinstance(exc, WorkspaceNotFoundError):
+        return (
+            status.HTTP_404_NOT_FOUND,
+            ErrorResponse(
+                request_id=request_id,
+                error=ErrorDetail(
+                    code="workspace_not_found",
+                    category="not_found",
+                    message=redact_gateway_secrets(str(exc)),
+                    details={"workspace_id": exc.workspace_id},
+                ),
+            ),
+        )
+
+    if isinstance(exc, WorkspaceArchivedError):
+        return (
+            status.HTTP_409_CONFLICT,
+            ErrorResponse(
+                request_id=request_id,
+                error=ErrorDetail(
+                    code="workspace_archived",
+                    category="conflict",
+                    message=redact_gateway_secrets(str(exc)),
+                    details={"workspace_id": exc.workspace_id},
+                ),
+            ),
+        )
+
+    if isinstance(exc, WorkspaceConflictError):
+        return (
+            status.HTTP_409_CONFLICT,
+            ErrorResponse(
+                request_id=request_id,
+                error=ErrorDetail(
+                    code="workspace_slug_conflict",
+                    category="conflict",
+                    message=redact_gateway_secrets(str(exc)),
+                    details={"slug": exc.slug},
+                ),
+            ),
+        )
+
+    if isinstance(exc, ProjectNotFoundError):
+        return (
+            status.HTTP_404_NOT_FOUND,
+            ErrorResponse(
+                request_id=request_id,
+                error=ErrorDetail(
+                    code="project_not_found",
+                    category="not_found",
+                    message=redact_gateway_secrets(str(exc)),
+                    details={"project_id": exc.project_id},
+                ),
+            ),
+        )
+
+    if isinstance(exc, ProjectArchivedError):
+        return (
+            status.HTTP_409_CONFLICT,
+            ErrorResponse(
+                request_id=request_id,
+                error=ErrorDetail(
+                    code="project_archived",
+                    category="conflict",
+                    message=redact_gateway_secrets(str(exc)),
+                    details={"project_id": exc.project_id},
+                ),
+            ),
+        )
+
+    if isinstance(exc, ProjectConflictError):
+        return (
+            status.HTTP_409_CONFLICT,
+            ErrorResponse(
+                request_id=request_id,
+                error=ErrorDetail(
+                    code="project_name_conflict",
+                    category="conflict",
+                    message=redact_gateway_secrets(str(exc)),
+                    details={"workspace_id": exc.workspace_id, "name": exc.name},
+                ),
+            ),
+        )
+
+    if isinstance(exc, CrossWorkspaceAssociationError):
+        details: dict[str, Any] = {
+            "conversation_workspace_id": exc.conversation_workspace_id,
+            "project_id": exc.project_id,
+            "project_workspace_id": exc.project_workspace_id,
+        }
+        if exc.conversation_id is not None:
+            details["conversation_id"] = exc.conversation_id
+        return (
+            status.HTTP_409_CONFLICT,
+            ErrorResponse(
+                request_id=request_id,
+                error=ErrorDetail(
+                    code="cross_workspace_mismatch",
+                    category="conflict",
+                    message=redact_gateway_secrets(str(exc)),
+                    details=details,
                 ),
             ),
         )
