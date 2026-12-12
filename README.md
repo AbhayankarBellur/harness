@@ -1176,3 +1176,41 @@ uv run pytest -v
 # Start the FastAPI server
 uv run python -m api
 ```
+
+---
+
+<a id="phase-7--retrieval-infrastructure-architecture--handover"></a>
+## Phase 7 — Retrieval Infrastructure Architecture & Handover
+
+> Source: [`docs/P7_RETRIEVAL_INFRASTRUCTURE.md`](docs/P7_RETRIEVAL_INFRASTRUCTURE.md) · Tag: `p7-complete` *(pending approval)*
+
+### 1. Architecture & Components
+
+P7 adds an independent [`retrieval/`](retrieval/__init__.py) RAG pipeline separated from P6 persistent memory (`memory/`):
+
+- **Schema & Migration (`0004_retrieval_infrastructure`):** Adds `knowledge_documents`, `document_chunks`, `chunk_embeddings` (packed float32 BLOBs), `retrieval_ingestion_runs`, and SQLite FTS5 `document_chunks_fts` with composite scope foreign keys preventing cross-workspace/cross-project leakage.
+- **Parsing & Structure-Aware Chunking (`parsers.py`, `chunker.py`):** Stdlib parsers for Text, Markdown (fenced-code-safe headings), JSON/JSONL, CSV, HTML, and Code, plus optional `pypdf` PDF page extraction (`uv sync --extra pdf`) preserving exact `page_number`, `section_path`, `char_start`, `char_end`, and token counts.
+- **Embeddings, Fusion & Deterministic Reranking (`embeddings.py`, `engine.py`, `reranker.py`):** Explicit distinction between offline `DeterministicHashEmbeddingProvider` (`is_neural=False`) and configurable `OpenAICompatibleEmbeddingProvider` (`/v1/embeddings`); SQL-first scope filtering feeds FTS5 BM25 + float32 cosine search combined with Reciprocal Rank Fusion (`rrf_k=60`) and `DeterministicSignalReranker`.
+- **Context Safety & Citations (`context/manager.py`):** Retrieval defaults strictly to `use_retrieval=False` (opt-in per request), frames retrieved chunks explicitly as untrusted reference excerpts below system/project instructions, enforces model-aware token caps, and persists traceable `citations` in `ContextDiagnostics`, `AgentExecutionMetadata`, and `assistant_message.metadata_json`.
+
+### 2. API Endpoints Added
+
+- `POST /v1/documents` · `POST /v1/documents/upload` · `GET /v1/documents` · `GET /v1/documents/{document_id}` · `GET /v1/documents/{document_id}/chunks` · `POST /v1/documents/{document_id}/reindex` · `DELETE /v1/documents/{document_id}` · `POST /v1/retrieval/search`
+
+### 3. Test Results & Live Verification
+
+- **Offline Suite:** `86 passed, 1 deselected` (`tests/test_retrieval_unit.py`: `6` passed + all `80` P0–P6 regression tests; hybrid IR benchmark meets `Recall@3 >= 0.90` & `MRR >= 0.75`).
+- **Live Local vLLM Verification (`Qwen/Qwen2.5-1.5B-Instruct-AWQ`):** Ingested `Valkyrie-7X Spec` in Project A (`doc-ac2e7846a661`), isolated Project B distractor, verified `use_retrieval=False` default (`chunks_selected=0`), then queried with `use_retrieval=True` to produce cited answer `"The maintenance code for the Valkyrie-7X is VK-908, and its warranty period is 42 months. [S1]"` (`retrieval_tokens=143`, `estimated_input_tokens=3159`) with persisted `citations` verified after simulated restart.
+
+### 4. Startup & Testing Commands (P7)
+
+```powershell
+# Apply P7 database migrations (adds knowledge_documents, chunks, embeddings & FTS5)
+uv run alembic upgrade head
+
+# Run complete P0-P7 offline test suite
+uv run pytest -v
+
+# Start the FastAPI server
+uv run python -m api
+```

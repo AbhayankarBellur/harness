@@ -20,6 +20,11 @@ dependencies = [
 [project.scripts]
 harness-lab = "harness_lab:main"
 
+[project.optional-dependencies]
+pdf = [
+    "pypdf>=7.3.1",
+]
+
 [build-system]
 requires = ["uv_build>=0.13.13,<0.14.0"]
 build-backend = "uv_build"

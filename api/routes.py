@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
-from typing import Literal
+from email.parser import BytesParser
+from email.policy import default as email_default_policy
+import json
+from typing import Any, Literal
 
 from fastapi import APIRouter, Query, Request, status
 from fastapi.responses import JSONResponse
@@ -11,6 +14,7 @@ from .schemas import (
     AgentRunRequest,
     AgentRunResponse,
     AssignConversationProjectRequest,
+    ChunkListResponse,
     ConversationDetailResponse,
     ConversationListResponse,
     ConversationResponse,
@@ -18,8 +22,13 @@ from .schemas import (
     CreateMemoryRequest,
     CreateProjectRequest,
     CreateWorkspaceRequest,
+    DocumentDetailResponse,
+    DocumentIngestResponse,
+    DocumentListResponse,
+    DocumentResponse,
     ErrorResponse,
     HealthResponse,
+    IngestDocumentRequest,
     MemoryListResponse,
     MemoryProvenanceResponse,
     MemoryResponse,
@@ -28,6 +37,8 @@ from .schemas import (
     ProjectListResponse,
     ProjectResponse,
     ReadinessResponse,
+    RetrievalSearchRequest,
+    RetrievalSearchResponse,
     SendMessageRequest,
     SendMessageResponse,
     UpdateMemoryRequest,
@@ -589,3 +600,293 @@ async def get_memory_provenance(
         project_id=project_id,
         conversation_id=conversation_id,
     )
+
+
+# ---------------------------------------------------------------------------
+# P7 Document Ingestion & Retrieval Endpoints
+# ---------------------------------------------------------------------------
+
+
+def _parse_stdlib_upload(
+    *,
+    content_type: str,
+    raw_body: bytes,
+) -> tuple[bytes, str | None, str | None, dict[str, str]]:
+    """Stdlib multipart/form-data and raw-body parser requiring zero python-multipart dependency."""
+    lowered_ct = content_type.lower()
+    if "multipart/form-data" not in lowered_ct:
+        base_ct = content_type.split(";")[0].strip() if content_type else None
+        return raw_body, None, base_ct, {}
+
+    mime_blob = (
+        f"Content-Type: {content_type}\r\nMIME-Version: 1.0\r\n\r\n".encode("latin-1")
+        + raw_body
+    )
+    msg = BytesParser(policy=email_default_policy).parsebytes(mime_blob)
+    if not msg.is_multipart():
+        raise ValueError("Invalid multipart/form-data request payload.")
+
+    file_bytes: bytes | None = None
+    filename: str | None = None
+    file_ct: str | None = None
+    fields: dict[str, str] = {}
+
+    for part in msg.iter_parts():
+        disp_name = part.get_param("name", header="Content-Disposition")
+        part_filename = part.get_filename()
+        payload = part.get_payload(decode=True) or b""
+        if part_filename is not None or disp_name == "file":
+            file_bytes = payload
+            filename = part_filename
+            file_ct = part.get_content_type()
+        elif disp_name:
+            fields[str(disp_name)] = payload.decode("utf-8", errors="replace").strip()
+
+    if file_bytes is None:
+        raise ValueError("Multipart upload must include a 'file' part.")
+    return file_bytes, filename, file_ct, fields
+
+
+@router.post(
+    "/v1/documents",
+    response_model=DocumentIngestResponse,
+    status_code=status.HTTP_201_CREATED,
+    tags=["Retrieval"],
+    summary="Ingest and index a text, markdown, JSON, CSV, HTML, or code document",
+    responses={
+        404: {"model": ErrorResponse, "description": "Workspace, project, or conversation not found."},
+        415: {"model": ErrorResponse, "description": "Unsupported document type."},
+        422: {"model": ErrorResponse, "description": "Invalid scope or unparseable document payload."},
+    },
+)
+async def ingest_document(
+    request: Request, body: IngestDocumentRequest
+) -> JSONResponse:
+    res = await _get_service(request).ingest_document(body)
+    code = (
+        status.HTTP_200_OK
+        if res.ingestion_status == "skipped_unchanged"
+        else status.HTTP_201_CREATED
+    )
+    return JSONResponse(status_code=code, content=res.model_dump(mode="json"))
+
+
+@router.post(
+    "/v1/documents/upload",
+    response_model=DocumentIngestResponse,
+    status_code=status.HTTP_201_CREATED,
+    tags=["Retrieval"],
+    summary="Upload raw file bytes or multipart/form-data (e.g. PDF, Markdown, CSV, Text) for ingestion",
+    responses={
+        413: {"model": ErrorResponse, "description": "Uploaded file exceeds size limit."},
+        415: {"model": ErrorResponse, "description": "Unsupported file type."},
+        422: {"model": ErrorResponse, "description": "Invalid scope or malformed file content."},
+    },
+)
+async def upload_document(
+    request: Request,
+    scope: Literal["global", "workspace", "project", "conversation"] = Query(default="project"),
+    workspace_id: str | None = Query(default=None),
+    project_id: str | None = Query(default=None),
+    conversation_id: str | None = Query(default=None),
+    external_source_key: str | None = Query(default=None),
+    title: str | None = Query(default=None),
+    source_type: str | None = Query(default=None),
+    filename: str | None = Query(default=None),
+    tags: str | None = Query(default=None, description="Comma-separated tags"),
+    force_reindex: bool = Query(default=False),
+) -> JSONResponse:
+    raw_body = await request.body()
+    content_type = request.headers.get("content-type", "")
+    file_bytes, part_filename, part_ct, form_fields = _parse_stdlib_upload(
+        content_type=content_type,
+        raw_body=raw_body,
+    )
+    resolved_scope = form_fields.get("scope") or scope
+    resolved_ws = form_fields.get("workspace_id") or workspace_id
+    resolved_proj = form_fields.get("project_id") or project_id
+    resolved_conv = form_fields.get("conversation_id") or conversation_id
+    resolved_ext_key = form_fields.get("external_source_key") or external_source_key
+    resolved_title = form_fields.get("title") or title
+    resolved_stype = form_fields.get("source_type") or source_type
+    resolved_fname = part_filename or form_fields.get("filename") or filename
+    raw_tags = form_fields.get("tags") or tags or ""
+    tag_list = [t.strip() for t in raw_tags.split(",") if t.strip()]
+    parsed_meta: dict[str, Any] = {}
+    if "metadata_json" in form_fields and form_fields["metadata_json"]:
+        loaded_meta = json.loads(form_fields["metadata_json"])
+        if not isinstance(loaded_meta, dict):
+            raise ValueError("metadata_json must be a JSON object.")
+        parsed_meta = loaded_meta
+
+    res = await _get_service(request).ingest_uploaded_document(
+        raw_bytes=file_bytes,
+        scope=resolved_scope,
+        workspace_id=resolved_ws,
+        project_id=resolved_proj,
+        conversation_id=resolved_conv,
+        external_source_key=resolved_ext_key,
+        title=resolved_title,
+        source_type=resolved_stype,
+        filename=resolved_fname,
+        mime_type=part_ct,
+        tags=tag_list,
+        metadata=parsed_meta,
+        force_reindex=force_reindex,
+    )
+    code = (
+        status.HTTP_200_OK
+        if res.ingestion_status == "skipped_unchanged"
+        else status.HTTP_201_CREATED
+    )
+    return JSONResponse(status_code=code, content=res.model_dump(mode="json"))
+
+
+@router.get(
+    "/v1/documents",
+    response_model=DocumentListResponse,
+    tags=["Retrieval"],
+    summary="List and filter ingested knowledge documents",
+)
+async def list_documents(
+    request: Request,
+    workspace_id: str | None = Query(default=None),
+    project_id: str | None = Query(default=None),
+    conversation_id: str | None = Query(default=None),
+    scope: Literal["global", "workspace", "project", "conversation"] | None = Query(default=None),
+    source_type: str | None = Query(default=None),
+    status_filter: Literal["active", "indexing", "failed", "deleted"] | None = Query(
+        default=None, alias="status"
+    ),
+    tag: str | None = Query(default=None),
+    limit: int | None = Query(default=None, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+) -> DocumentListResponse:
+    return await _get_service(request).list_documents(
+        workspace_id=workspace_id,
+        project_id=project_id,
+        conversation_id=conversation_id,
+        scope=scope,
+        source_type=source_type,
+        status=status_filter,
+        tag=tag,
+        limit=limit,
+        offset=offset,
+    )
+
+
+@router.get(
+    "/v1/documents/{document_id}",
+    response_model=DocumentDetailResponse,
+    tags=["Retrieval"],
+    summary="Retrieve document metadata and recent ingestion audit runs",
+    responses={
+        404: {"model": ErrorResponse, "description": "Document not found."},
+        422: {"model": ErrorResponse, "description": "Requested scope does not match document."},
+    },
+)
+async def get_document(
+    request: Request,
+    document_id: str,
+    workspace_id: str | None = Query(default=None),
+    project_id: str | None = Query(default=None),
+    conversation_id: str | None = Query(default=None),
+) -> DocumentDetailResponse:
+    return await _get_service(request).get_document(
+        document_id,
+        workspace_id=workspace_id,
+        project_id=project_id,
+        conversation_id=conversation_id,
+    )
+
+
+@router.get(
+    "/v1/documents/{document_id}/chunks",
+    response_model=ChunkListResponse,
+    tags=["Retrieval"],
+    summary="List active document chunks and provenance spans",
+    responses={
+        404: {"model": ErrorResponse, "description": "Document not found."},
+        422: {"model": ErrorResponse, "description": "Requested scope does not match document."},
+    },
+)
+async def list_document_chunks(
+    request: Request,
+    document_id: str,
+    workspace_id: str | None = Query(default=None),
+    project_id: str | None = Query(default=None),
+    conversation_id: str | None = Query(default=None),
+    limit: int | None = Query(default=None, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+) -> ChunkListResponse:
+    return await _get_service(request).list_document_chunks(
+        document_id,
+        workspace_id=workspace_id,
+        project_id=project_id,
+        conversation_id=conversation_id,
+        limit=limit,
+        offset=offset,
+    )
+
+
+@router.post(
+    "/v1/documents/{document_id}/reindex",
+    response_model=DocumentIngestResponse,
+    tags=["Retrieval"],
+    summary="Re-compute vector embeddings for active chunks of a document",
+    responses={
+        404: {"model": ErrorResponse, "description": "Document not found."},
+        409: {"model": ErrorResponse, "description": "Document has been deleted."},
+        422: {"model": ErrorResponse, "description": "Requested scope does not match document."},
+    },
+)
+async def reindex_document(
+    request: Request,
+    document_id: str,
+    workspace_id: str | None = Query(default=None),
+    project_id: str | None = Query(default=None),
+    conversation_id: str | None = Query(default=None),
+) -> DocumentIngestResponse:
+    return await _get_service(request).reindex_document(
+        document_id,
+        workspace_id=workspace_id,
+        project_id=project_id,
+        conversation_id=conversation_id,
+    )
+
+
+@router.delete(
+    "/v1/documents/{document_id}",
+    response_model=DocumentResponse,
+    tags=["Retrieval"],
+    summary="Soft-delete a document and immediately remove its chunks from FTS5 and vector search",
+    responses={
+        404: {"model": ErrorResponse, "description": "Document not found."},
+        422: {"model": ErrorResponse, "description": "Requested scope does not match document."},
+    },
+)
+async def delete_document(
+    request: Request,
+    document_id: str,
+    workspace_id: str | None = Query(default=None),
+    project_id: str | None = Query(default=None),
+    conversation_id: str | None = Query(default=None),
+) -> DocumentResponse:
+    return await _get_service(request).delete_document(
+        document_id,
+        workspace_id=workspace_id,
+        project_id=project_id,
+        conversation_id=conversation_id,
+    )
+
+
+@router.post(
+    "/v1/retrieval/search",
+    response_model=RetrievalSearchResponse,
+    tags=["Retrieval"],
+    summary="Execute scoped lexical, semantic, or hybrid retrieval with optional deterministic reranking",
+)
+async def search_retrieval(
+    request: Request, body: RetrievalSearchRequest
+) -> RetrievalSearchResponse:
+    return await _get_service(request).search_retrieval(body)

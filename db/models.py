@@ -16,6 +16,7 @@ from sqlalchemy import (
     ForeignKeyConstraint,
     Index,
     Integer,
+    LargeBinary,
     String,
     Text,
     UniqueConstraint,
@@ -94,6 +95,37 @@ class MemorySourceType(str, Enum):
     DETERMINISTIC = "deterministic"
     MODEL_EXTRACTED = "model_extracted"
     MANUAL = "manual"
+
+
+class DocumentScope(str, Enum):
+    """Hierarchical scope boundaries for ingested external knowledge documents."""
+
+    GLOBAL = "global"
+    WORKSPACE = "workspace"
+    PROJECT = "project"
+    CONVERSATION = "conversation"
+
+
+class DocumentSourceType(str, Enum):
+    """Normalized source formats handled by P7 document parsers."""
+
+    TEXT = "text"
+    MARKDOWN = "markdown"
+    JSON = "json"
+    CSV = "csv"
+    HTML = "html"
+    CODE = "code"
+    PDF = "pdf"
+    DOCX = "docx"
+
+
+class DocumentStatus(str, Enum):
+    """Lifecycle states of an ingested knowledge document."""
+
+    ACTIVE = "active"
+    INDEXING = "indexing"
+    FAILED = "failed"
+    DELETED = "deleted"
 
 
 class Base(DeclarativeBase):
@@ -563,3 +595,262 @@ class MemoryExtractionRunORM(Base):
             name="uq_memory_extraction_runs_msg_mode",
         ),
     )
+
+
+class KnowledgeDocumentORM(Base):
+    """Scoped external document registered in P7 Retrieval Infrastructure."""
+
+    __tablename__ = "knowledge_documents"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    scope: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    workspace_id: Mapped[str | None] = mapped_column(
+        String(64),
+        ForeignKey("workspaces.id", ondelete="RESTRICT", name="fk_docs_workspace_id"),
+        nullable=True,
+        index=True,
+    )
+    project_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    conversation_id: Mapped[str | None] = mapped_column(
+        String(64),
+        ForeignKey("conversations.id", ondelete="SET NULL", name="fk_docs_conversation_id"),
+        nullable=True,
+        index=True,
+    )
+    scope_key_hash: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    external_source_key: Mapped[str | None] = mapped_column(
+        String(255), nullable=True, index=True
+    )
+    title: Mapped[str] = mapped_column(String(512), nullable=False)
+    source_type: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    source_uri: Mapped[str | None] = mapped_column(Text, nullable=True)
+    mime_type: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    content_hash: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    chunk_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    active_version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    status: Mapped[str] = mapped_column(
+        String(32),
+        nullable=False,
+        default=DocumentStatus.ACTIVE.value,
+        index=True,
+    )
+    tags_json: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
+    metadata_json: Mapped[dict[str, Any]] = mapped_column(
+        JSON,
+        nullable=False,
+        default=dict,
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=utc_now,
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=utc_now,
+    )
+    deleted_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+
+    chunks: Mapped[list[DocumentChunkORM]] = relationship(
+        back_populates="document",
+        cascade="all, delete-orphan",
+        order_by="DocumentChunkORM.chunk_index.asc()",
+    )
+    ingestion_runs: Mapped[list[RetrievalIngestionRunORM]] = relationship(
+        back_populates="document",
+        cascade="all, delete-orphan",
+        order_by="RetrievalIngestionRunORM.created_at.desc()",
+    )
+
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["project_id", "workspace_id"],
+            ["projects.id", "projects.workspace_id"],
+            name="fk_docs_project_same_workspace",
+            ondelete="RESTRICT",
+        ),
+        CheckConstraint(
+            "(scope = 'global' AND workspace_id IS NULL AND project_id IS NULL AND conversation_id IS NULL) OR "
+            "(scope = 'workspace' AND workspace_id IS NOT NULL AND project_id IS NULL AND conversation_id IS NULL) OR "
+            "(scope = 'project' AND workspace_id IS NOT NULL AND project_id IS NOT NULL AND conversation_id IS NULL) OR "
+            "(scope = 'conversation' AND workspace_id IS NOT NULL AND conversation_id IS NOT NULL)",
+            name="ck_knowledge_documents_scope_targets",
+        ),
+        Index(
+            "ix_docs_scope_lookup",
+            "status",
+            "scope",
+            "workspace_id",
+            "project_id",
+            "conversation_id",
+        ),
+        Index(
+            "ix_docs_idempotent_key",
+            "scope_key_hash",
+            "external_source_key",
+        ),
+        Index(
+            "ix_docs_idempotent_hash",
+            "scope_key_hash",
+            "content_hash",
+        ),
+    )
+
+
+class DocumentChunkORM(Base):
+    """Structure-aware chunk with page, section, and byte/character offset provenance."""
+
+    __tablename__ = "document_chunks"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    document_id: Mapped[str] = mapped_column(
+        String(64),
+        ForeignKey("knowledge_documents.id", ondelete="CASCADE", name="fk_chunks_document_id"),
+        nullable=False,
+        index=True,
+    )
+    scope: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    workspace_id: Mapped[str | None] = mapped_column(
+        String(64),
+        ForeignKey("workspaces.id", ondelete="RESTRICT", name="fk_chunks_workspace_id"),
+        nullable=True,
+        index=True,
+    )
+    project_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    conversation_id: Mapped[str | None] = mapped_column(
+        String(64),
+        ForeignKey("conversations.id", ondelete="SET NULL", name="fk_chunks_conversation_id"),
+        nullable=True,
+        index=True,
+    )
+    document_version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    chunk_index: Mapped[int] = mapped_column(Integer, nullable=False)
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+    content_hash: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    token_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    char_start: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    char_end: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    page_number: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    section_path: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    source_type: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    tags_json: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
+    metadata_json: Mapped[dict[str, Any]] = mapped_column(
+        JSON,
+        nullable=False,
+        default=dict,
+    )
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, index=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=utc_now,
+    )
+
+    document: Mapped[KnowledgeDocumentORM] = relationship(back_populates="chunks")
+    embeddings: Mapped[list[ChunkEmbeddingORM]] = relationship(
+        back_populates="chunk",
+        cascade="all, delete-orphan",
+    )
+
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["project_id", "workspace_id"],
+            ["projects.id", "projects.workspace_id"],
+            name="fk_chunks_project_same_workspace",
+            ondelete="RESTRICT",
+        ),
+        CheckConstraint(
+            "(scope = 'global' AND workspace_id IS NULL AND project_id IS NULL AND conversation_id IS NULL) OR "
+            "(scope = 'workspace' AND workspace_id IS NOT NULL AND project_id IS NULL AND conversation_id IS NULL) OR "
+            "(scope = 'project' AND workspace_id IS NOT NULL AND project_id IS NOT NULL AND conversation_id IS NULL) OR "
+            "(scope = 'conversation' AND workspace_id IS NOT NULL AND conversation_id IS NOT NULL)",
+            name="ck_document_chunks_scope_targets",
+        ),
+        UniqueConstraint(
+            "document_id",
+            "document_version",
+            "chunk_index",
+            name="uq_chunks_doc_ver_idx",
+        ),
+        Index(
+            "ix_chunks_doc_active_idx",
+            "document_id",
+            "is_active",
+            "chunk_index",
+        ),
+        Index(
+            "ix_chunks_scope_active",
+            "is_active",
+            "scope",
+            "workspace_id",
+            "project_id",
+            "conversation_id",
+        ),
+    )
+
+
+class ChunkEmbeddingORM(Base):
+    """Packed float32 vector embedding per chunk & embedding model key."""
+
+    __tablename__ = "chunk_embeddings"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    chunk_id: Mapped[str] = mapped_column(
+        String(64),
+        ForeignKey("document_chunks.id", ondelete="CASCADE", name="fk_chunk_embeddings_chunk_id"),
+        nullable=False,
+        index=True,
+    )
+    embedding_model_key: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
+    dimensions: Mapped[int] = mapped_column(Integer, nullable=False)
+    vector_norm: Mapped[float] = mapped_column(Float, nullable=False, default=1.0)
+    vector_blob: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=utc_now,
+    )
+
+    chunk: Mapped[DocumentChunkORM] = relationship(back_populates="embeddings")
+
+    __table_args__ = (
+        UniqueConstraint(
+            "chunk_id",
+            "embedding_model_key",
+            name="uq_chunk_embeddings_chunk_model",
+        ),
+    )
+
+
+class RetrievalIngestionRunORM(Base):
+    """Audit ledger of document ingestion and re-indexing operations."""
+
+    __tablename__ = "retrieval_ingestion_runs"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    document_id: Mapped[str] = mapped_column(
+        String(64),
+        ForeignKey("knowledge_documents.id", ondelete="CASCADE", name="fk_retrieval_runs_document_id"),
+        nullable=False,
+        index=True,
+    )
+    document_version: Mapped[int] = mapped_column(Integer, nullable=False)
+    content_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    embedding_model_key: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    status: Mapped[str] = mapped_column(String(32), nullable=False)
+    chunks_written: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    embeddings_written: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    error_category: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    duration_ms: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=utc_now,
+    )
+
+    document: Mapped[KnowledgeDocumentORM] = relationship(back_populates="ingestion_runs")

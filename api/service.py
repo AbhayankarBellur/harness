@@ -19,6 +19,7 @@ from context import (
     ContextManager,
     ContextMemoryItem,
     ContextMessage,
+    ContextRetrievalItem,
 )
 from db import (
     DEFAULT_WORKSPACE_ID,
@@ -53,15 +54,33 @@ from memory import (
     MemoryVersionDTO,
     ModelAssistedMemoryExtractor,
 )
+from retrieval import (
+    Citation,
+    DocumentChunkDTO,
+    IngestionRunDTO,
+    KnowledgeDocumentDTO,
+    MetadataFilter,
+    RetrievalEngine,
+    RetrievalRepository,
+    build_citations,
+    build_default_embedding_provider,
+)
 from runtime import deep_agents as deep_agents_runtime
 
 from .config import APISettings
-from .errors import APIRequestTimeoutError, ServiceNotReadyError, map_exception_to_http
+from .errors import (
+    APIRequestTimeoutError,
+    PayloadTooLargeError,
+    ServiceNotReadyError,
+    map_exception_to_http,
+)
 from .schemas import (
     AgentExecutionMetadata,
     AgentRunRequest,
     AgentRunResponse,
     AssignConversationProjectRequest,
+    ChunkListResponse,
+    CitationItem,
     ComponentStatus,
     ContextDiagnostics,
     ConversationDetailResponse,
@@ -71,7 +90,14 @@ from .schemas import (
     CreateMemoryRequest,
     CreateProjectRequest,
     CreateWorkspaceRequest,
+    DocumentChunkItem,
+    DocumentDetailResponse,
+    DocumentIngestResponse,
+    DocumentListResponse,
+    DocumentResponse,
     HealthResponse,
+    IngestDocumentRequest,
+    IngestionRunItem,
     MemoryListResponse,
     MemoryProvenanceResponse,
     MemoryResponse,
@@ -82,6 +108,10 @@ from .schemas import (
     ProjectListResponse,
     ProjectResponse,
     ReadinessResponse,
+    RetrievalFiltersRequest,
+    RetrievalSearchItem,
+    RetrievalSearchRequest,
+    RetrievalSearchResponse,
     SendMessageRequest,
     SendMessageResponse,
     UpdateMemoryRequest,
@@ -252,6 +282,102 @@ def _to_memory_version_item(dto: MemoryVersionDTO) -> MemoryVersionItem:
     )
 
 
+def _to_document_response(dto: KnowledgeDocumentDTO) -> DocumentResponse:
+    return DocumentResponse(
+        id=dto.id,
+        scope=dto.scope,  # type: ignore[arg-type]
+        workspace_id=dto.workspace_id,
+        project_id=dto.project_id,
+        conversation_id=dto.conversation_id,
+        external_source_key=dto.external_source_key,
+        title=dto.title,
+        source_type=dto.source_type,
+        source_uri=dto.source_uri,
+        mime_type=dto.mime_type,
+        content_hash=dto.content_hash,
+        chunk_count=dto.chunk_count,
+        active_version=dto.active_version,
+        status=dto.status,  # type: ignore[arg-type]
+        tags=list(dto.tags),
+        metadata=_sanitize_value(dto.metadata),
+        created_at=dto.created_at,
+        updated_at=dto.updated_at,
+        deleted_at=dto.deleted_at,
+    )
+
+
+def _to_ingestion_run_item(dto: IngestionRunDTO) -> IngestionRunItem:
+    return IngestionRunItem(
+        id=dto.id,
+        document_id=dto.document_id,
+        document_version=dto.document_version,
+        content_hash=dto.content_hash,
+        embedding_model_key=dto.embedding_model_key,
+        status=dto.status,
+        chunks_written=dto.chunks_written,
+        embeddings_written=dto.embeddings_written,
+        error_category=dto.error_category,
+        error_message=dto.error_message,
+        duration_ms=dto.duration_ms,
+        created_at=dto.created_at,
+    )
+
+
+def _to_chunk_item(dto: DocumentChunkDTO) -> DocumentChunkItem:
+    return DocumentChunkItem(
+        id=dto.id,
+        document_id=dto.document_id,
+        document_title=dto.document_title,
+        document_source_uri=dto.document_source_uri,
+        scope=dto.scope,  # type: ignore[arg-type]
+        workspace_id=dto.workspace_id,
+        project_id=dto.project_id,
+        conversation_id=dto.conversation_id,
+        document_version=dto.document_version,
+        chunk_index=dto.chunk_index,
+        content=dto.content,
+        content_hash=dto.content_hash,
+        token_count=dto.token_count,
+        char_start=dto.char_start,
+        char_end=dto.char_end,
+        page_number=dto.page_number,
+        section_path=dto.section_path,
+        source_type=dto.source_type,
+        tags=list(dto.tags),
+        metadata=_sanitize_value(dto.metadata),
+        is_active=dto.is_active,
+        created_at=dto.created_at,
+    )
+
+
+def _to_metadata_filter(req: RetrievalFiltersRequest | None) -> MetadataFilter | None:
+    if req is None:
+        return None
+    return MetadataFilter(
+        document_ids=tuple(req.document_ids),
+        source_types=tuple(req.source_types),
+        tags=tuple(req.tags),
+        metadata_equals=dict(req.metadata_equals),
+    )
+
+
+def _to_citation_item(cit: Citation) -> CitationItem:
+    return CitationItem(
+        citation_id=cit.citation_id,
+        document_id=cit.document_id,
+        chunk_id=cit.chunk_id,
+        title=cit.title,
+        source_type=cit.source_type,
+        source_uri=cit.source_uri,
+        page_number=cit.page_number,
+        section_path=cit.section_path,
+        char_start=cit.char_start,
+        char_end=cit.char_end,
+        chunk_index=cit.chunk_index,
+        score=cit.score,
+    )
+
+
 class AgentAPIService:
     """Thin service facade separating FastAPI HTTP transport from gateway and persistence."""
 
@@ -262,11 +388,13 @@ class AgentAPIService:
         repository: ConversationRepository | None = None,
         context_manager: ContextManager | None = None,
         memory_engine: MemoryEngine | None = None,
+        retrieval_engine: RetrievalEngine | None = None,
     ) -> None:
         self.settings = settings
         self.gateway: ModelGateway | None = gateway
         self.repository: ConversationRepository | None = repository
         self.memory_engine: MemoryEngine | None = memory_engine
+        self.retrieval_engine: RetrievalEngine | None = retrieval_engine
         self.context_manager: ContextManager = context_manager or ContextManager(
             ContextBudgetConfig(
                 safety_margin_tokens=settings.context_safety_margin_tokens,
@@ -274,6 +402,7 @@ class AgentAPIService:
                 max_input_token_budget=settings.context_max_input_tokens,
                 max_history_messages=settings.context_max_history_messages,
                 max_memory_tokens=settings.memory_max_tokens,
+                max_retrieval_tokens=settings.retrieval_max_tokens,
                 estimation_mode=settings.context_estimation_mode,  # type: ignore[arg-type]
             )
         )
@@ -324,6 +453,21 @@ class AgentAPIService:
                 retriever=retriever,
                 model_extractor=model_extractor,
                 default_extraction_mode=self.settings.memory_extraction_mode,  # type: ignore[arg-type]
+            )
+
+        if self.retrieval_engine is None and self.repository is not None:
+            ret_repo = RetrievalRepository(self.repository.session_factory)
+            emb_provider = build_default_embedding_provider(
+                dotenv_path=self.settings.dotenv_path
+            )
+            self.retrieval_engine = RetrievalEngine(
+                ret_repo,
+                token_estimator=self.context_manager.estimator,
+                embedding_provider=emb_provider,
+                default_chunk_size_tokens=self.settings.retrieval_chunk_size_tokens,
+                default_chunk_overlap_tokens=self.settings.retrieval_chunk_overlap_tokens,
+                default_top_k=self.settings.retrieval_top_k,
+                rrf_k=self.settings.retrieval_rrf_k,
             )
 
         self.initialized = True
@@ -548,6 +692,7 @@ class AgentAPIService:
             request_metadata=_sanitize_value(request_metadata),
             context=context_diagnostics,
             memory_extraction=memory_extraction,
+            citations=list(context_diagnostics.citations) if context_diagnostics else [],
         )
 
     def _assemble_context_for_decision(
@@ -562,6 +707,9 @@ class AgentAPIService:
         workspace_id: str | None = None,
         project: ProjectDTO | None = None,
         memories: Sequence[ContextMemoryItem] = (),
+        retrieved_chunks: Sequence[ContextRetrievalItem] = (),
+        retrieval_mode: str | None = None,
+        prioritize_retrieval: bool = False,
         extra_warnings: Sequence[str] = (),
     ) -> tuple[ContextAssembly, ContextDiagnostics]:
         ctx_history = [
@@ -587,6 +735,9 @@ class AgentAPIService:
             project_instructions=project.instructions if project is not None else None,
             project_shared_context=project.shared_context if project is not None else None,
             memories=memories,
+            retrieved_chunks=retrieved_chunks,
+            retrieval_mode=retrieval_mode,
+            prioritize_retrieval=prioritize_retrieval,
         )
         obs = assembly.to_observability_dict(
             conversation_id=conversation_id,
@@ -597,7 +748,7 @@ class AgentAPIService:
         )
         if extra_warnings:
             obs["warnings"] = [*obs["warnings"], *extra_warnings]
-        # Privacy-safe context observability log (never includes message bodies, project text, or memory contents)
+        # Privacy-safe context observability log (never includes message bodies, project text, or retrieved chunks)
         self._logger.info(
             json.dumps(
                 {
@@ -612,6 +763,12 @@ class AgentAPIService:
                     "memories_selected": obs["memories_selected"],
                     "memories_excluded": obs["memories_excluded"],
                     "memory_ids_used": obs["memory_ids_used"],
+                    "retrieval_tokens": obs["retrieval_tokens"],
+                    "chunks_retrieved": obs["chunks_retrieved"],
+                    "chunks_selected": obs["chunks_selected"],
+                    "chunks_excluded": obs["chunks_excluded"],
+                    "retrieval_mode": obs["retrieval_mode"],
+                    "citation_count": len(obs["citations"]),
                     "conversation_id": conversation_id,
                     "provider": model_spec.provider,
                     "model": model_spec.model_id,
@@ -663,16 +820,62 @@ class AgentAPIService:
                 strategy=request.strategy,
                 requirements=requirements,
             )
-            _, diagnostics = self._assemble_context_for_decision(
+            context_chunks: list[ContextRetrievalItem] = []
+            retrieval_mode: str | None = None
+            ret_warnings: list[str] = []
+            if request.use_retrieval and self.retrieval_engine is not None:
+                ret_res = self.retrieval_engine.search(
+                    query=request.input,
+                    workspace_id=request.workspace_id or DEFAULT_WORKSPACE_ID,
+                    project_id=request.project_id,
+                    include_global=True,
+                    strategy=request.retrieval_strategy,
+                    top_k=request.retrieval_top_k or self.settings.retrieval_top_k,
+                    filters=_to_metadata_filter(request.retrieval_filters),
+                )
+                retrieval_mode = ret_res.strategy_used
+                ret_warnings = list(ret_res.warnings)
+                citations = build_citations(ret_res.items)
+                context_chunks = [
+                    ContextRetrievalItem(
+                        chunk_id=item.chunk.id,
+                        document_id=item.chunk.document_id,
+                        citation_id=cit.citation_id,
+                        title=item.chunk.document_title,
+                        source_type=item.chunk.source_type,
+                        content=item.chunk.content,
+                        score=item.score,
+                        page_number=item.chunk.page_number,
+                        section_path=item.chunk.section_path,
+                        char_start=item.chunk.char_start,
+                        char_end=item.chunk.char_end,
+                        chunk_index=item.chunk.chunk_index,
+                        source_uri=item.chunk.document_source_uri,
+                    )
+                    for item, cit in zip(ret_res.items, citations)
+                ]
+
+            assembly, diagnostics = self._assemble_context_for_decision(
                 current_input=request.input,
                 history=[],
                 model_spec=decision.selected_model,
                 requested_output_tokens=request.max_output_tokens,
                 conversation_id=None,
                 request_id=request_id,
+                workspace_id=request.workspace_id,
+                retrieved_chunks=context_chunks,
+                retrieval_mode=retrieval_mode,
+                prioritize_retrieval=bool(request.use_retrieval),
+                extra_warnings=ret_warnings,
+            )
+            effective_prompt = (
+                assembly.effective_system_prompt
+                if assembly.chunks_selected > 0
+                else None
             )
             result = gateway.run_agent(
                 request.input,
+                system_prompt=effective_prompt,
                 decision=decision,
                 timeout=timeout_s,
                 max_tokens=request.max_output_tokens,
@@ -1180,7 +1383,7 @@ class AgentAPIService:
                             project_id=project_snapshot.id if project_snapshot is not None else None,
                             conversation_id=conversation_id,
                         )
-                        retrieval_warnings = list(retrieval.warnings)
+                        retrieval_warnings.extend(retrieval.warnings)
                         context_memories = [
                             ContextMemoryItem(
                                 id=item.memory.id,
@@ -1193,7 +1396,43 @@ class AgentAPIService:
                             for item in retrieval.selected
                         ]
 
-                    # Step 2b: Assemble model-aware context for the selected model, project & memories
+                    # Step 2a-bis: Retrieve scoped external document chunks (P7) only when opted in
+                    context_chunks: list[ContextRetrievalItem] = []
+                    chunk_retrieval_mode: str | None = None
+                    if request.use_retrieval and self.retrieval_engine is not None:
+                        doc_search = self.retrieval_engine.search(
+                            query=request.content,
+                            workspace_id=snapshot.workspace_id,
+                            project_id=project_snapshot.id if project_snapshot is not None else None,
+                            conversation_id=conversation_id,
+                            include_global=True,
+                            strategy=request.retrieval_strategy,
+                            top_k=request.retrieval_top_k or self.settings.retrieval_top_k,
+                            filters=_to_metadata_filter(request.retrieval_filters),
+                        )
+                        chunk_retrieval_mode = doc_search.strategy_used
+                        retrieval_warnings.extend(doc_search.warnings)
+                        cits = build_citations(doc_search.items)
+                        context_chunks = [
+                            ContextRetrievalItem(
+                                chunk_id=item.chunk.id,
+                                document_id=item.chunk.document_id,
+                                citation_id=cit.citation_id,
+                                title=item.chunk.document_title,
+                                source_type=item.chunk.source_type,
+                                content=item.chunk.content,
+                                score=item.score,
+                                page_number=item.chunk.page_number,
+                                section_path=item.chunk.section_path,
+                                char_start=item.chunk.char_start,
+                                char_end=item.chunk.char_end,
+                                chunk_index=item.chunk.chunk_index,
+                                source_uri=item.chunk.document_source_uri,
+                            )
+                            for item, cit in zip(doc_search.items, cits)
+                        ]
+
+                    # Step 2b: Assemble model-aware context for selected model, project, memories & documents
                     assembly, diagnostics = self._assemble_context_for_decision(
                         current_input=request.content,
                         history=prior_history,
@@ -1204,12 +1443,19 @@ class AgentAPIService:
                         workspace_id=snapshot.workspace_id,
                         project=project_snapshot,
                         memories=context_memories,
+                        retrieved_chunks=context_chunks,
+                        retrieval_mode=chunk_retrieval_mode,
+                        prioritize_retrieval=bool(request.use_retrieval),
                         extra_warnings=retrieval_warnings,
                     )
                     history_payload = assembly.to_history_payload()
                     effective_prompt = (
                         assembly.effective_system_prompt
-                        if (assembly.project_context_included or assembly.memories_selected > 0)
+                        if (
+                            assembly.project_context_included
+                            or assembly.memories_selected > 0
+                            or assembly.chunks_selected > 0
+                        )
                         else None
                     )
                     # Step 3: Execute through gateway with the exact budgeted system prompt
@@ -1239,6 +1485,7 @@ class AgentAPIService:
                     "routing_strategy": gw_result.decision.strategy.value,
                     "tool_invoked": gw_result.record.tool_invoked,
                     "invoked_tool_names": list(gw_result.record.invoked_tool_names),
+                    "citations": [c.model_dump() for c in diagnostics.citations],
                     "context": {
                         "workspace_id": diagnostics.workspace_id,
                         "project_id": diagnostics.project_id,
@@ -1246,6 +1493,10 @@ class AgentAPIService:
                         "project_context_tokens": diagnostics.project_context_tokens,
                         "memory_tokens": diagnostics.memory_tokens,
                         "memories_selected": diagnostics.memories_selected,
+                        "retrieval_tokens": diagnostics.retrieval_tokens,
+                        "chunks_selected": diagnostics.chunks_selected,
+                        "chunks_excluded": diagnostics.chunks_excluded,
+                        "retrieval_mode": diagnostics.retrieval_mode,
                         "estimated_input_tokens": diagnostics.estimated_input_tokens,
                         "history_selected": diagnostics.history_messages_selected,
                         "history_excluded": diagnostics.history_messages_excluded,
@@ -1341,4 +1592,274 @@ class AgentAPIService:
             execution_duration_ms=elapsed_ms,
             history_messages_used=history_used,
             metadata=exec_meta,
+        )
+
+    # -----------------------------------------------------------------------
+    # P7 Retrieval Infrastructure operations
+    # -----------------------------------------------------------------------
+
+    def _require_retrieval_engine(self) -> RetrievalEngine:
+        if not self.initialized or self.retrieval_engine is None:
+            raise ServiceNotReadyError(
+                "API service or RetrievalEngine is not initialized."
+            )
+        return self.retrieval_engine
+
+    async def ingest_document(
+        self, request: IngestDocumentRequest
+    ) -> DocumentIngestResponse:
+        engine = self._require_retrieval_engine()
+        res = await asyncio.to_thread(
+            engine.ingest_document,
+            content=request.content,
+            scope=request.scope,
+            workspace_id=request.workspace_id,
+            project_id=request.project_id,
+            conversation_id=request.conversation_id,
+            external_source_key=request.external_source_key,
+            title=request.title,
+            source_type=request.source_type,
+            filename=request.filename,
+            mime_type=request.mime_type,
+            source_uri=request.source_uri,
+            tags=request.tags,
+            metadata=request.metadata,
+            chunk_size_tokens=request.chunk_size_tokens,
+            chunk_overlap_tokens=request.chunk_overlap_tokens,
+            force_reindex=request.force_reindex,
+        )
+        return DocumentIngestResponse(
+            document=_to_document_response(res.document),
+            ingestion_status=res.ingestion_status,
+            chunks_written=res.chunks_written,
+            embeddings_written=res.embeddings_written,
+            embedding_model_key=res.embedding_model_key,
+            is_neural_embedding=res.is_neural_embedding,
+            warnings=list(res.warnings),
+        )
+
+    async def ingest_uploaded_document(
+        self,
+        *,
+        raw_bytes: bytes,
+        scope: str,
+        workspace_id: str | None = None,
+        project_id: str | None = None,
+        conversation_id: str | None = None,
+        external_source_key: str | None = None,
+        title: str | None = None,
+        source_type: str | None = None,
+        filename: str | None = None,
+        mime_type: str | None = None,
+        tags: list[str] | None = None,
+        metadata: dict[str, Any] | None = None,
+        force_reindex: bool = False,
+    ) -> DocumentIngestResponse:
+        if len(raw_bytes) > self.settings.retrieval_max_upload_bytes:
+            raise PayloadTooLargeError(
+                len(raw_bytes), self.settings.retrieval_max_upload_bytes
+            )
+        engine = self._require_retrieval_engine()
+        res = await asyncio.to_thread(
+            engine.ingest_document,
+            content=raw_bytes,
+            scope=scope,
+            workspace_id=workspace_id,
+            project_id=project_id,
+            conversation_id=conversation_id,
+            external_source_key=external_source_key,
+            title=title,
+            source_type=source_type,
+            filename=filename,
+            mime_type=mime_type,
+            source_uri=filename,
+            tags=tags or [],
+            metadata=metadata or {},
+            force_reindex=force_reindex,
+        )
+        return DocumentIngestResponse(
+            document=_to_document_response(res.document),
+            ingestion_status=res.ingestion_status,
+            chunks_written=res.chunks_written,
+            embeddings_written=res.embeddings_written,
+            embedding_model_key=res.embedding_model_key,
+            is_neural_embedding=res.is_neural_embedding,
+            warnings=list(res.warnings),
+        )
+
+    async def list_documents(
+        self,
+        *,
+        workspace_id: str | None = None,
+        project_id: str | None = None,
+        conversation_id: str | None = None,
+        scope: str | None = None,
+        source_type: str | None = None,
+        status: str | None = None,
+        tag: str | None = None,
+        limit: int | None = None,
+        offset: int = 0,
+    ) -> DocumentListResponse:
+        engine = self._require_retrieval_engine()
+        resolved_limit = min(
+            limit or self.settings.default_conversation_page_limit,
+            self.settings.max_page_limit,
+        )
+        docs, total = await asyncio.to_thread(
+            engine.repository.list_documents,
+            workspace_id=workspace_id,
+            project_id=project_id,
+            conversation_id=conversation_id,
+            scope=scope,
+            source_type=source_type,
+            status=status,
+            tag=tag,
+            limit=resolved_limit,
+            offset=offset,
+        )
+        return DocumentListResponse(
+            items=[_to_document_response(d) for d in docs],
+            total=total,
+            limit=resolved_limit,
+            offset=offset,
+        )
+
+    async def get_document(
+        self,
+        document_id: str,
+        *,
+        workspace_id: str | None = None,
+        project_id: str | None = None,
+        conversation_id: str | None = None,
+    ) -> DocumentDetailResponse:
+        engine = self._require_retrieval_engine()
+        doc, runs = await asyncio.to_thread(
+            engine.repository.get_document,
+            document_id,
+            workspace_id=workspace_id,
+            project_id=project_id,
+            conversation_id=conversation_id,
+        )
+        return DocumentDetailResponse(
+            document=_to_document_response(doc),
+            ingestion_runs=[_to_ingestion_run_item(r) for r in runs],
+        )
+
+    async def list_document_chunks(
+        self,
+        document_id: str,
+        *,
+        workspace_id: str | None = None,
+        project_id: str | None = None,
+        conversation_id: str | None = None,
+        limit: int | None = None,
+        offset: int = 0,
+    ) -> ChunkListResponse:
+        engine = self._require_retrieval_engine()
+        resolved_limit = min(
+            limit or self.settings.default_message_page_limit,
+            self.settings.max_page_limit,
+        )
+        doc, chunks, total = await asyncio.to_thread(
+            engine.repository.list_document_chunks,
+            document_id,
+            workspace_id=workspace_id,
+            project_id=project_id,
+            conversation_id=conversation_id,
+            limit=resolved_limit,
+            offset=offset,
+        )
+        return ChunkListResponse(
+            document_id=doc.id,
+            items=[_to_chunk_item(c) for c in chunks],
+            total=total,
+            limit=resolved_limit,
+            offset=offset,
+        )
+
+    async def reindex_document(
+        self,
+        document_id: str,
+        *,
+        workspace_id: str | None = None,
+        project_id: str | None = None,
+        conversation_id: str | None = None,
+    ) -> DocumentIngestResponse:
+        engine = self._require_retrieval_engine()
+        res = await asyncio.to_thread(
+            engine.reindex_document,
+            document_id,
+            workspace_id=workspace_id,
+            project_id=project_id,
+            conversation_id=conversation_id,
+        )
+        return DocumentIngestResponse(
+            document=_to_document_response(res.document),
+            ingestion_status=res.ingestion_status,
+            chunks_written=res.chunks_written,
+            embeddings_written=res.embeddings_written,
+            embedding_model_key=res.embedding_model_key,
+            is_neural_embedding=res.is_neural_embedding,
+            warnings=list(res.warnings),
+        )
+
+    async def delete_document(
+        self,
+        document_id: str,
+        *,
+        workspace_id: str | None = None,
+        project_id: str | None = None,
+        conversation_id: str | None = None,
+    ) -> DocumentResponse:
+        engine = self._require_retrieval_engine()
+        doc = await asyncio.to_thread(
+            engine.repository.soft_delete_document,
+            document_id,
+            workspace_id=workspace_id,
+            project_id=project_id,
+            conversation_id=conversation_id,
+        )
+        return _to_document_response(doc)
+
+    async def search_retrieval(
+        self, request: RetrievalSearchRequest
+    ) -> RetrievalSearchResponse:
+        engine = self._require_retrieval_engine()
+        res = await asyncio.to_thread(
+            engine.search,
+            query=request.query,
+            workspace_id=request.workspace_id,
+            project_id=request.project_id,
+            conversation_id=request.conversation_id,
+            include_global=request.include_global,
+            strategy=request.strategy,
+            rerank=request.rerank,
+            top_k=request.top_k,
+            max_chunks_per_document=request.max_chunks_per_document,
+            filters=_to_metadata_filter(request.filters),
+        )
+        cits = build_citations(res.items)
+        items = [
+            RetrievalSearchItem(
+                chunk=_to_chunk_item(hit.chunk),
+                citation=_to_citation_item(cit),
+                score=hit.score,
+                lexical_score=hit.lexical_score,
+                vector_score=hit.vector_score,
+                rrf_score=hit.rrf_score,
+                rerank_score=hit.rerank_score,
+                retrieval_sources=list(hit.retrieval_sources),
+            )
+            for hit, cit in zip(res.items, cits)
+        ]
+        return RetrievalSearchResponse(
+            items=items,
+            total_candidates_scanned=res.total_candidates_scanned,
+            strategy_requested=res.strategy_requested,
+            strategy_used=res.strategy_used,
+            embedding_model_key=res.embedding_model_key,
+            is_neural_embedding=res.is_neural_embedding,
+            reranked=res.reranked,
+            latency_ms=res.latency_ms,
+            warnings=list(res.warnings),
         )

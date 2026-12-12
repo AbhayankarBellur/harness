@@ -31,6 +31,12 @@ DEFAULT_MEMORY_EXTRACTION_TIMEOUT_SECONDS = 10.0
 DEFAULT_MEMORY_MAX_TOKENS = 256
 DEFAULT_MEMORY_TOP_K = 6
 DEFAULT_MEMORY_MIN_CONFIDENCE = 0.65
+DEFAULT_RETRIEVAL_MAX_TOKENS = 256
+DEFAULT_RETRIEVAL_TOP_K = 4
+DEFAULT_RETRIEVAL_CHUNK_SIZE = 300
+DEFAULT_RETRIEVAL_CHUNK_OVERLAP = 40
+DEFAULT_RETRIEVAL_RRF_K = 60
+DEFAULT_RETRIEVAL_MAX_UPLOAD_BYTES = 5 * 1024 * 1024
 
 _VALID_LOG_LEVELS = frozenset({"CRITICAL", "ERROR", "WARNING", "INFO", "DEBUG"})
 _VALID_ESTIMATION_MODES = frozenset({"auto", "tiktoken", "heuristic"})
@@ -67,6 +73,12 @@ class APISettings:
     memory_max_tokens: int = DEFAULT_MEMORY_MAX_TOKENS
     memory_top_k: int = DEFAULT_MEMORY_TOP_K
     memory_min_confidence: float = DEFAULT_MEMORY_MIN_CONFIDENCE
+    retrieval_max_tokens: int = DEFAULT_RETRIEVAL_MAX_TOKENS
+    retrieval_top_k: int = DEFAULT_RETRIEVAL_TOP_K
+    retrieval_chunk_size_tokens: int = DEFAULT_RETRIEVAL_CHUNK_SIZE
+    retrieval_chunk_overlap_tokens: int = DEFAULT_RETRIEVAL_CHUNK_OVERLAP
+    retrieval_rrf_k: int = DEFAULT_RETRIEVAL_RRF_K
+    retrieval_max_upload_bytes: int = DEFAULT_RETRIEVAL_MAX_UPLOAD_BYTES
     dotenv_path: Path | None = None
 
 
@@ -293,6 +305,58 @@ def load_api_settings(
             f"HARNESS_MEMORY_MIN_CONFIDENCE must be <= 1.0, got {mem_min_conf}"
         )
 
+    raw_ret_tokens = env.get("HARNESS_RETRIEVAL_MAX_TOKENS", "").strip()
+    ret_max_tokens = (
+        _parse_int(raw_ret_tokens, "HARNESS_RETRIEVAL_MAX_TOKENS", minimum=0, maximum=100_000)
+        if raw_ret_tokens
+        else DEFAULT_RETRIEVAL_MAX_TOKENS
+    )
+
+    raw_ret_topk = env.get("HARNESS_RETRIEVAL_TOP_K", "").strip()
+    ret_top_k = (
+        _parse_int(raw_ret_topk, "HARNESS_RETRIEVAL_TOP_K", minimum=1, maximum=50)
+        if raw_ret_topk
+        else DEFAULT_RETRIEVAL_TOP_K
+    )
+
+    raw_chunk_sz = env.get("HARNESS_RETRIEVAL_CHUNK_SIZE", "").strip()
+    ret_chunk_size = (
+        _parse_int(raw_chunk_sz, "HARNESS_RETRIEVAL_CHUNK_SIZE", minimum=32, maximum=4096)
+        if raw_chunk_sz
+        else DEFAULT_RETRIEVAL_CHUNK_SIZE
+    )
+
+    raw_chunk_ov = env.get("HARNESS_RETRIEVAL_CHUNK_OVERLAP", "").strip()
+    ret_chunk_overlap = (
+        _parse_int(
+            raw_chunk_ov,
+            "HARNESS_RETRIEVAL_CHUNK_OVERLAP",
+            minimum=0,
+            maximum=ret_chunk_size - 1,
+        )
+        if raw_chunk_ov
+        else min(DEFAULT_RETRIEVAL_CHUNK_OVERLAP, ret_chunk_size - 1)
+    )
+
+    raw_rrf_k = env.get("HARNESS_RETRIEVAL_RRF_K", "").strip()
+    ret_rrf_k = (
+        _parse_int(raw_rrf_k, "HARNESS_RETRIEVAL_RRF_K", minimum=1, maximum=500)
+        if raw_rrf_k
+        else DEFAULT_RETRIEVAL_RRF_K
+    )
+
+    raw_upload_bytes = env.get("HARNESS_RETRIEVAL_MAX_UPLOAD_BYTES", "").strip()
+    ret_max_upload = (
+        _parse_int(
+            raw_upload_bytes,
+            "HARNESS_RETRIEVAL_MAX_UPLOAD_BYTES",
+            minimum=1024,
+            maximum=100_000_000,
+        )
+        if raw_upload_bytes
+        else DEFAULT_RETRIEVAL_MAX_UPLOAD_BYTES
+    )
+
     return APISettings(
         app_name=app_name,
         api_version=api_version,
@@ -320,5 +384,11 @@ def load_api_settings(
         memory_max_tokens=mem_max_tokens,
         memory_top_k=mem_top_k,
         memory_min_confidence=mem_min_conf,
+        retrieval_max_tokens=ret_max_tokens,
+        retrieval_top_k=ret_top_k,
+        retrieval_chunk_size_tokens=ret_chunk_size,
+        retrieval_chunk_overlap_tokens=ret_chunk_overlap,
+        retrieval_rrf_k=ret_rrf_k,
+        retrieval_max_upload_bytes=ret_max_upload,
         dotenv_path=resolved_dotenv,
     )

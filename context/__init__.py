@@ -9,6 +9,7 @@ from .manager import (
     ContextManager,
     ContextMemoryItem,
     ContextMessage,
+    ContextRetrievalItem,
     ExcludedMessage,
     compose_system_prompt,
 )
@@ -20,6 +21,7 @@ __all__ = [
     "ContextManager",
     "ContextMemoryItem",
     "ContextMessage",
+    "ContextRetrievalItem",
     "DEFAULT_DEEP_AGENTS_BUILTIN_TOOL_OVERHEAD_TOKENS",
     "EstimationMode",
     "ExcludedMessage",

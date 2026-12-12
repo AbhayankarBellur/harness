@@ -68,6 +68,34 @@ class ReadinessResponse(BaseModel):
     components: dict[str, ComponentStatus]
 
 
+class RetrievalFiltersRequest(BaseModel):
+    """Metadata and source filtering criteria for scoped retrieval."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    document_ids: list[str] = Field(default_factory=list, max_length=100)
+    source_types: list[str] = Field(default_factory=list, max_length=20)
+    tags: list[str] = Field(default_factory=list, max_length=50)
+    metadata_equals: dict[str, Any] = Field(default_factory=dict)
+
+
+class CitationItem(BaseModel):
+    """Traceable source provenance citation for injected document chunks."""
+
+    citation_id: str
+    document_id: str
+    chunk_id: str
+    title: str
+    source_type: str
+    source_uri: str | None = None
+    page_number: int | None = None
+    section_path: str | None = None
+    char_start: int = 0
+    char_end: int = 0
+    chunk_index: int = 0
+    score: float = 0.0
+
+
 class AgentRunRequest(BaseModel):
     """Validated request payload for ``POST /v1/agent/run``."""
 
@@ -116,6 +144,36 @@ class AgentRunRequest(BaseModel):
         le=16384,
         description="Optional maximum completion token limit.",
     )
+    use_retrieval: bool = Field(
+        default=False,
+        description="Explicitly enable scoped document retrieval injection (defaults to False).",
+    )
+    workspace_id: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=64,
+        description="Optional workspace scope when use_retrieval=True.",
+    )
+    project_id: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=64,
+        description="Optional project scope when use_retrieval=True.",
+    )
+    retrieval_strategy: Literal["lexical", "semantic", "hybrid"] = Field(
+        default="hybrid",
+        description="Retrieval strategy when use_retrieval=True.",
+    )
+    retrieval_top_k: int | None = Field(
+        default=None,
+        ge=1,
+        le=20,
+        description="Optional max chunks to consider for retrieval injection.",
+    )
+    retrieval_filters: RetrievalFiltersRequest | None = Field(
+        default=None,
+        description="Optional metadata/tag/source_type filters for retrieval.",
+    )
     metadata: dict[str, Any] = Field(
         default_factory=dict,
         description="Optional caller metadata attached to the execution record.",
@@ -162,6 +220,12 @@ class ContextDiagnostics(BaseModel):
     memories_selected: int = 0
     memories_excluded: int = 0
     memory_ids_used: list[str] = Field(default_factory=list)
+    retrieval_tokens: int = 0
+    chunks_retrieved: int = 0
+    chunks_selected: int = 0
+    chunks_excluded: int = 0
+    retrieval_mode: str | None = None
+    citations: list[CitationItem] = Field(default_factory=list)
     conversation_id: str | None = None
     selected_provider: str | None = None
     selected_model: str | None = None
@@ -198,6 +262,7 @@ class AgentExecutionMetadata(BaseModel):
     request_metadata: dict[str, Any] = Field(default_factory=dict)
     context: ContextDiagnostics | None = None
     memory_extraction: dict[str, Any] | None = None
+    citations: list[CitationItem] = Field(default_factory=list)
 
 
 class AgentRunResponse(BaseModel):
@@ -419,6 +484,24 @@ class SendMessageRequest(BaseModel):
     extract_memories: bool | None = Field(
         default=None,
         description="Optional per-turn override enabling/disabling post-turn memory extraction.",
+    )
+    use_retrieval: bool = Field(
+        default=False,
+        description="Explicitly enable scoped document retrieval injection for this turn (defaults to False).",
+    )
+    retrieval_strategy: Literal["lexical", "semantic", "hybrid"] = Field(
+        default="hybrid",
+        description="Retrieval strategy when use_retrieval=True.",
+    )
+    retrieval_top_k: int | None = Field(
+        default=None,
+        ge=1,
+        le=20,
+        description="Optional max chunks to consider for retrieval injection.",
+    )
+    retrieval_filters: RetrievalFiltersRequest | None = Field(
+        default=None,
+        description="Optional metadata/tag/source_type filters for retrieval.",
     )
     metadata: dict[str, Any] = Field(default_factory=dict)
 
@@ -780,3 +863,211 @@ class MemoryProvenanceResponse(BaseModel):
     memory: MemoryResponse
     versions: list[MemoryVersionItem]
     superseded_memories: list[str] = Field(default_factory=list)
+
+
+# ---------------------------------------------------------------------------
+# P7 Retrieval Infrastructure schemas
+# ---------------------------------------------------------------------------
+
+DocumentScopeLiteral = Literal["global", "workspace", "project", "conversation"]
+DocumentSourceTypeLiteral = Literal[
+    "text", "markdown", "json", "csv", "html", "code", "pdf", "docx"
+]
+
+
+class IngestDocumentRequest(BaseModel):
+    """Request payload for ``POST /v1/documents``."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    scope: DocumentScopeLiteral = "project"
+    workspace_id: str | None = Field(default=None, min_length=1, max_length=64)
+    project_id: str | None = Field(default=None, min_length=1, max_length=64)
+    conversation_id: str | None = Field(default=None, min_length=1, max_length=64)
+    external_source_key: str | None = Field(default=None, min_length=1, max_length=255)
+    title: str | None = Field(default=None, min_length=1, max_length=512)
+    source_type: DocumentSourceTypeLiteral | None = None
+    filename: str | None = Field(default=None, min_length=1, max_length=255)
+    mime_type: str | None = Field(default=None, min_length=1, max_length=128)
+    source_uri: str | None = Field(default=None, max_length=1000)
+    content: str = Field(..., min_length=1, max_length=2_000_000)
+    tags: list[str] = Field(default_factory=list, max_length=50)
+    metadata: dict[str, Any] = Field(default_factory=dict)
+    chunk_size_tokens: int | None = Field(default=None, ge=32, le=4096)
+    chunk_overlap_tokens: int | None = Field(default=None, ge=0, le=1024)
+    force_reindex: bool = False
+
+    @field_validator("content")
+    @classmethod
+    def _validate_doc_content(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("content must not be empty or whitespace only.")
+        return value
+
+    @model_validator(mode="after")
+    def _validate_overlap(self) -> IngestDocumentRequest:
+        if (
+            self.chunk_size_tokens is not None
+            and self.chunk_overlap_tokens is not None
+            and self.chunk_overlap_tokens >= self.chunk_size_tokens
+        ):
+            raise ValueError("chunk_overlap_tokens must be smaller than chunk_size_tokens.")
+        return self
+
+
+class DocumentResponse(BaseModel):
+    """Ingested knowledge document metadata resource."""
+
+    id: str
+    scope: DocumentScopeLiteral
+    workspace_id: str | None = None
+    project_id: str | None = None
+    conversation_id: str | None = None
+    external_source_key: str | None = None
+    title: str
+    source_type: str
+    source_uri: str | None = None
+    mime_type: str | None = None
+    content_hash: str
+    chunk_count: int
+    active_version: int
+    status: Literal["active", "indexing", "failed", "deleted"]
+    tags: list[str] = Field(default_factory=list)
+    metadata: dict[str, Any] = Field(default_factory=dict)
+    created_at: datetime
+    updated_at: datetime
+    deleted_at: datetime | None = None
+
+
+class IngestionRunItem(BaseModel):
+    """Audit record for a single document ingestion or re-indexing run."""
+
+    id: str
+    document_id: str
+    document_version: int
+    content_hash: str
+    embedding_model_key: str | None = None
+    status: str
+    chunks_written: int
+    embeddings_written: int
+    error_category: str | None = None
+    error_message: str | None = None
+    duration_ms: float
+    created_at: datetime
+
+
+class DocumentDetailResponse(BaseModel):
+    """Document detail including recent ingestion runs."""
+
+    document: DocumentResponse
+    ingestion_runs: list[IngestionRunItem] = Field(default_factory=list)
+
+
+class DocumentListResponse(BaseModel):
+    """Paginated listing of ingested documents."""
+
+    items: list[DocumentResponse]
+    total: int
+    limit: int
+    offset: int
+
+
+class DocumentIngestResponse(BaseModel):
+    """Response returned by ``POST /v1/documents``, ``upload``, and ``reindex``."""
+
+    document: DocumentResponse
+    ingestion_status: Literal["created", "updated_reindexed", "skipped_unchanged"]
+    chunks_written: int
+    embeddings_written: int
+    embedding_model_key: str
+    is_neural_embedding: bool
+    warnings: list[str] = Field(default_factory=list)
+
+
+class DocumentChunkItem(BaseModel):
+    """Persisted document chunk with provenance spans."""
+
+    id: str
+    document_id: str
+    document_title: str
+    document_source_uri: str | None = None
+    scope: DocumentScopeLiteral
+    workspace_id: str | None = None
+    project_id: str | None = None
+    conversation_id: str | None = None
+    document_version: int
+    chunk_index: int
+    content: str
+    content_hash: str
+    token_count: int
+    char_start: int
+    char_end: int
+    page_number: int | None = None
+    section_path: str | None = None
+    source_type: str
+    tags: list[str] = Field(default_factory=list)
+    metadata: dict[str, Any] = Field(default_factory=dict)
+    is_active: bool
+    created_at: datetime
+
+
+class ChunkListResponse(BaseModel):
+    """Paginated listing of active chunks belonging to one document."""
+
+    document_id: str
+    items: list[DocumentChunkItem]
+    total: int
+    limit: int
+    offset: int
+
+
+class RetrievalSearchRequest(BaseModel):
+    """Request payload for ``POST /v1/retrieval/search``."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    query: str = Field(..., min_length=1, max_length=4000)
+    workspace_id: str | None = Field(default=None, min_length=1, max_length=64)
+    project_id: str | None = Field(default=None, min_length=1, max_length=64)
+    conversation_id: str | None = Field(default=None, min_length=1, max_length=64)
+    include_global: bool = True
+    strategy: Literal["lexical", "semantic", "hybrid"] = "hybrid"
+    rerank: bool = True
+    top_k: int = Field(default=5, ge=1, le=50)
+    max_chunks_per_document: int | None = Field(default=None, ge=1, le=20)
+    filters: RetrievalFiltersRequest | None = None
+
+    @field_validator("query")
+    @classmethod
+    def _validate_search_query(cls, value: str) -> str:
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("query must not be empty or whitespace only.")
+        return stripped
+
+
+class RetrievalSearchItem(BaseModel):
+    """Ranked chunk hit returned by ``POST /v1/retrieval/search``."""
+
+    chunk: DocumentChunkItem
+    citation: CitationItem
+    score: float
+    lexical_score: float = 0.0
+    vector_score: float = 0.0
+    rrf_score: float = 0.0
+    rerank_score: float = 0.0
+    retrieval_sources: list[str] = Field(default_factory=list)
+
+
+class RetrievalSearchResponse(BaseModel):
+    """Ranked retrieval results and strategy diagnostics."""
+
+    items: list[RetrievalSearchItem]
+    total_candidates_scanned: int
+    strategy_requested: Literal["lexical", "semantic", "hybrid"]
+    strategy_used: str
+    embedding_model_key: str | None = None
+    is_neural_embedding: bool = False
+    reranked: bool = False
+    latency_ms: float
+    warnings: list[str] = Field(default_factory=list)

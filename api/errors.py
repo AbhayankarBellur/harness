@@ -34,8 +34,28 @@ from memory import (
     MemoryScopeError,
     MemorySupersededError,
 )
+from retrieval import (
+    DocumentDeletedError,
+    DocumentNotFoundError,
+    DocumentParseError,
+    DocumentScopeError,
+    EmbeddingProviderError,
+    RetrievalStrategyError,
+    UnsupportedMediaTypeError,
+)
 
 from .schemas import ErrorDetail, ErrorResponse
+
+
+class PayloadTooLargeError(ValueError):
+    """Raised when an uploaded file exceeds configured maximum payload size."""
+
+    def __init__(self, actual_bytes: int, max_bytes: int) -> None:
+        super().__init__(
+            f"Uploaded payload size ({actual_bytes} bytes) exceeds limit ({max_bytes} bytes)."
+        )
+        self.actual_bytes = actual_bytes
+        self.max_bytes = max_bytes
 
 
 class APIRequestTimeoutError(RuntimeError):
@@ -267,6 +287,125 @@ def map_exception_to_http(
                     code="invalid_memory_scope",
                     category="validation",
                     message=redact_gateway_secrets(str(exc)),
+                ),
+            ),
+        )
+
+    if isinstance(exc, DocumentNotFoundError):
+        return (
+            status.HTTP_404_NOT_FOUND,
+            ErrorResponse(
+                request_id=request_id,
+                error=ErrorDetail(
+                    code="document_not_found",
+                    category="not_found",
+                    message=redact_gateway_secrets(str(exc)),
+                    details={"document_id": exc.document_id},
+                ),
+            ),
+        )
+
+    if isinstance(exc, DocumentDeletedError):
+        return (
+            status.HTTP_409_CONFLICT,
+            ErrorResponse(
+                request_id=request_id,
+                error=ErrorDetail(
+                    code="document_deleted",
+                    category="conflict",
+                    message=redact_gateway_secrets(str(exc)),
+                    details={"document_id": exc.document_id},
+                ),
+            ),
+        )
+
+    if isinstance(exc, DocumentScopeError):
+        return (
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            ErrorResponse(
+                request_id=request_id,
+                error=ErrorDetail(
+                    code="invalid_document_scope",
+                    category="validation",
+                    message=redact_gateway_secrets(str(exc)),
+                ),
+            ),
+        )
+
+    if isinstance(exc, PayloadTooLargeError):
+        return (
+            status.HTTP_413_CONTENT_TOO_LARGE,
+            ErrorResponse(
+                request_id=request_id,
+                error=ErrorDetail(
+                    code="payload_too_large",
+                    category="validation",
+                    message=redact_gateway_secrets(str(exc)),
+                    details={
+                        "actual_bytes": exc.actual_bytes,
+                        "max_bytes": exc.max_bytes,
+                    },
+                ),
+            ),
+        )
+
+    if isinstance(exc, UnsupportedMediaTypeError):
+        return (
+            status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
+            ErrorResponse(
+                request_id=request_id,
+                error=ErrorDetail(
+                    code="unsupported_media_type",
+                    category="validation",
+                    message=redact_gateway_secrets(str(exc)),
+                    details={"media_type": exc.media_type},
+                ),
+            ),
+        )
+
+    if isinstance(exc, DocumentParseError):
+        return (
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            ErrorResponse(
+                request_id=request_id,
+                error=ErrorDetail(
+                    code=exc.code,
+                    category="validation",
+                    message=redact_gateway_secrets(str(exc)),
+                ),
+            ),
+        )
+
+    if isinstance(exc, RetrievalStrategyError):
+        return (
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            ErrorResponse(
+                request_id=request_id,
+                error=ErrorDetail(
+                    code=exc.code,
+                    category="retrieval",
+                    message=redact_gateway_secrets(str(exc)),
+                ),
+            ),
+        )
+
+    if isinstance(exc, EmbeddingProviderError):
+        http_status = (
+            status.HTTP_504_GATEWAY_TIMEOUT
+            if exc.category == ErrorCategory.TIMEOUT.value
+            else status.HTTP_503_SERVICE_UNAVAILABLE
+            if exc.category == ErrorCategory.AUTH.value
+            else status.HTTP_502_BAD_GATEWAY
+        )
+        return (
+            http_status,
+            ErrorResponse(
+                request_id=request_id,
+                error=ErrorDetail(
+                    code="embedding_provider_error",
+                    category=exc.category,
+                    message=redact_gateway_secrets(str(exc)),
+                    details={"provider": exc.provider} if exc.provider else {},
                 ),
             ),
         )
