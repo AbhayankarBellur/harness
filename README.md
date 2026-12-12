@@ -14,20 +14,24 @@ A progressive, production-structured AI agent harness built from first principle
 | **P3** | `p3-complete` | Conversation Management | SQLite + SQLAlchemy 2.x + Alembic migrations, `ConversationRepository`, per-conversation locking, `/v1/conversations` CRUD & multi-turn context persistence across restarts. | [`docs/P3_CONVERSATION_MANAGEMENT.md`](docs/P3_CONVERSATION_MANAGEMENT.md) |
 | **P4** | `p4-complete` | Initial Context Management | `TokenEstimator` (`tiktoken` + conservative fallback), `ContextManager` model-aware budgeting, coherent pair selection, two-step routing + assembly, privacy-safe `metadata.context` diagnostics. | [`docs/P4_CONTEXT_MANAGEMENT.md`](docs/P4_CONTEXT_MANAGEMENT.md) |
 | **P5** | `p5-complete` | Projects & Workspace Management | `WorkspaceORM` & `ProjectORM` hierarchy (`Workspace → Projects → Conversations → Messages`), non-destructive `0002` migration (`ws-default` backfill), strict read-only project archival, composite cross-workspace FKs, snapshot prompt composition (`compose_system_prompt`), workspace/project REST endpoints. | [`docs/P5_PROJECTS_WORKSPACES.md`](docs/P5_PROJECTS_WORKSPACES.md) |
+| **P6** | `p6-complete` | Persistent Memory Engine | Independent `memory/` package (`MemoryORM`, `MemoryVersionORM`, `MemoryExtractionRunORM`, SQLite `memories_fts`), two-tier extractor (`deterministic` default + optional `model`/`hybrid`), FTS5 BM25 + portable lexical retriever, supersession & soft deletion, bounded `ContextManager` injection, `/v1/memories` CRUD/provenance API. | [`docs/P6_PERSISTENT_MEMORY.md`](docs/P6_PERSISTENT_MEMORY.md) |
 
-### End-to-End Architecture (P0 → P5)
+### End-to-End Architecture (P0 → P6)
 
 ```mermaid
 flowchart TD
-    Client["API Client"] --> API["FastAPI Layer (api/) — /health, /v1/workspaces, /v1/projects, /v1/conversations"]
+    Client["API Client"] --> API["FastAPI Layer (api/) — /v1/workspaces, /v1/projects, /v1/conversations, /v1/memories"]
     API --> Service["AgentAPIService + ConversationLockManager"]
-    Service --> DB[("SQLite / PostgreSQL (db/ + migrations/ 0002)")]
+    Service --> DB[("SQLite / PostgreSQL (db/ + migrations/ 0003 + memories_fts)")]
     Service -->|"Step 1: resolve_decision()"| GW["ModelGateway (gateway/)"]
     GW --> Router["Deterministic / Semantic / Hybrid Routers + ModelRegistry"]
-    Service -->|"Step 2: assemble(ModelSpec, history, ProjectSnapshot)"| Ctx["ContextManager + compose_system_prompt (context/)"]
+    Service -->|"Step 2a: retrieve_for_turn(scope, query)"| Mem["MemoryEngine (memory/)"]
+    Mem --> DB
+    Service -->|"Step 2b: assemble(ProjectSnapshot, Memories, History)"| Ctx["ContextManager + compose_system_prompt (context/)"]
     Ctx -->|"Step 3: run_agent(decision, selected_history, system_prompt)"| GW
     GW --> P0["Deep Agents Runtime + LifecycleTraceCallback (runtime/deep-agents/)"]
     P0 --> Providers["Local vLLM (Qwen2.5-1.5B-Instruct-AWQ) / OpenRouter"]
+    Service -->|"Step 4 (post-turn): extract_and_store_turn()"| Mem
 ```
 
 ### Quickstart
@@ -42,7 +46,7 @@ Copy-Item .env.example .env
 # 3. Apply database migrations
 uv run alembic upgrade head
 
-# 4. Run all P0–P5 offline unit tests (70 passed)
+# 4. Run all P0–P6 offline unit tests (77 passed)
 uv run pytest -v
 
 # 5. Start the FastAPI server (defaults to 127.0.0.1:8080)
@@ -60,6 +64,7 @@ uv run python -m api
 5. [Phase 3 — Conversation Management Architecture & Handover](#phase-3--conversation-management-architecture--handover)
 6. [Phase 4 — Initial Context Management Architecture & Handover](#phase-4--initial-context-management-architecture--handover)
 7. [Phase 5 — Projects & Workspace Management Architecture & Handover](#phase-5--projects--workspace-management-architecture--handover)
+8. [Phase 6 — Persistent Memory Engine Architecture & Handover](#phase-6--persistent-memory-engine-architecture--handover)
 
 ---
 
@@ -1127,6 +1132,45 @@ P5 adds persistent workspaces and projects above P3/P4 conversations while prese
 uv run alembic upgrade head
 
 # Run complete P0-P5 offline test suite
+uv run pytest -v
+
+# Start the FastAPI server
+uv run python -m api
+```
+
+---
+
+<a id="phase-6--persistent-memory-engine-architecture--handover"></a>
+## Phase 6 — Persistent Memory Engine Architecture & Handover
+
+> Source: [`docs/P6_PERSISTENT_MEMORY.md`](docs/P6_PERSISTENT_MEMORY.md) · Tag: `p6-complete`
+
+### 1. Architecture & Memory Model
+
+P6 adds an independent [`memory/`](memory/__init__.py) persistence, extraction, retrieval, and curation layer integrated into the P4/P5 context pipeline:
+
+- **Schema & Migration (`0003_persistent_memory`):** Adds `memories`, `memory_versions`, `memory_extraction_runs`, and SQLite FTS5 virtual table `memories_fts`, preserving all P0–P5 data cleanly and passing `PRAGMA foreign_key_check`.
+- **Scopes & Isolation:** Supports `global` (explicit-only), `workspace`, `project` (default inside projects), and `conversation` (default standalone), enforced with database composite FKs and SQL scope predicates so unrelated projects/workspaces cannot leak memories.
+- **Extraction (`DeterministicMemoryExtractor` default + optional `ModelAssistedMemoryExtractor`):** Extracts durable facts, preferences, confirmed decisions, goals, technical notes, and workflow state while rejecting assistant suggestions and isolating extraction failures from turn success.
+- **Lifecycle:** Exact deduplication (`content_hash`), canonical-key updates & contradiction supersession (`superseded_by_id`), manual corrections (`PATCH`), and idempotent soft deletion (`DELETE`) with immediate `memories_fts` removal.
+- **Retrieval & Bounded Budgeting:** SQLite FTS5 BM25 + portable lexical fallback behind `MemoryRetriever`; `ContextManager` bounds small local models at `min(256, remaining_before_memory // 2)` and preserves `DEFAULT_SYSTEM_PROMPT` > current input > P5 project context > advisory memories.
+
+### 2. API Endpoints Added
+
+- `GET /v1/memories` · `POST /v1/memories` · `GET /v1/memories/{memory_id}` · `PATCH /v1/memories/{memory_id}` · `DELETE /v1/memories/{memory_id}` · `GET /v1/memories/{memory_id}/provenance`
+
+### 3. Test Results & Live Verification
+
+- **Offline Suite:** `80 passed, 1 deselected` (`tests/test_memory_unit.py`: `10` passed + all `70` P0–P5 regression tests).
+- **Live Local vLLM Verification (`Qwen/Qwen2.5-1.5B-Instruct-AWQ`):** Stored project memory `mem-f98d18c9a580` (`standard unit price for Widget-Z is 320.`) in Conversation 1, isolated Project B's `999`, restarted FastAPI, and resolved Conversation 3 cleanly (`calculate_total(320, 5) = 1600`, `memory_tokens=52`, `1,031.08 ms`).
+
+### 4. Startup & Testing Commands (P6)
+
+```powershell
+# Apply P6 database migrations (adds memories + SQLite memories_fts)
+uv run alembic upgrade head
+
+# Run complete P0-P6 offline test suite
 uv run pytest -v
 
 # Start the FastAPI server

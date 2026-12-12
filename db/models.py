@@ -9,7 +9,9 @@ from typing import Any
 from sqlalchemy import (
     JSON,
     Boolean,
+    CheckConstraint,
     DateTime,
+    Float,
     ForeignKey,
     ForeignKeyConstraint,
     Index,
@@ -56,6 +58,42 @@ class MessageStatus(str, Enum):
 
     COMPLETED = "completed"
     FAILED = "failed"
+
+
+class MemoryCategory(str, Enum):
+    """Supported persistent memory taxonomy categories."""
+
+    DURABLE_FACT = "durable_fact"
+    USER_PREFERENCE = "user_preference"
+    DECISION = "decision"
+    GOAL_PROJECT = "goal_project"
+    TECHNICAL_KNOWLEDGE = "technical_knowledge"
+    WORKFLOW_STATE = "workflow_state"
+
+
+class MemoryScope(str, Enum):
+    """Hierarchical scope boundaries for persistent memory."""
+
+    GLOBAL = "global"
+    WORKSPACE = "workspace"
+    PROJECT = "project"
+    CONVERSATION = "conversation"
+
+
+class MemoryStatus(str, Enum):
+    """Lifecycle states of a persistent memory record."""
+
+    ACTIVE = "active"
+    SUPERSEDED = "superseded"
+    DELETED = "deleted"
+
+
+class MemorySourceType(str, Enum):
+    """Origin classification for stored memories."""
+
+    DETERMINISTIC = "deterministic"
+    MODEL_EXTRACTED = "model_extracted"
+    MANUAL = "manual"
 
 
 class Base(DeclarativeBase):
@@ -307,5 +345,221 @@ class MessageORM(Base):
             "conversation_id",
             "status",
             "sequence_number",
+        ),
+    )
+
+
+class MemoryORM(Base):
+    """Persistent knowledge extracted or curated across conversations."""
+
+    __tablename__ = "memories"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    category: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    scope: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    workspace_id: Mapped[str | None] = mapped_column(
+        String(64),
+        ForeignKey("workspaces.id", ondelete="RESTRICT", name="fk_memories_workspace_id"),
+        nullable=True,
+        index=True,
+    )
+    project_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    conversation_id: Mapped[str | None] = mapped_column(
+        String(64),
+        ForeignKey("conversations.id", ondelete="SET NULL", name="fk_memories_conversation_id"),
+        nullable=True,
+        index=True,
+    )
+    # Reserved for future user-level isolation once authentication exists (unused in P6).
+    owner_user_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    canonical_key: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+    content_hash: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    confidence: Mapped[float] = mapped_column(Float, nullable=False, default=0.8)
+    status: Mapped[str] = mapped_column(
+        String(32),
+        nullable=False,
+        default=MemoryStatus.ACTIVE.value,
+        index=True,
+    )
+    superseded_by_id: Mapped[str | None] = mapped_column(
+        String(64),
+        ForeignKey("memories.id", ondelete="SET NULL", name="fk_memories_superseded_by"),
+        nullable=True,
+    )
+    version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    source_type: Mapped[str] = mapped_column(
+        String(32),
+        nullable=False,
+        default=MemorySourceType.DETERMINISTIC.value,
+    )
+    source_conversation_id: Mapped[str | None] = mapped_column(
+        String(64),
+        ForeignKey("conversations.id", ondelete="SET NULL", name="fk_memories_source_conv"),
+        nullable=True,
+        index=True,
+    )
+    source_message_id: Mapped[str | None] = mapped_column(
+        String(64),
+        ForeignKey("messages.id", ondelete="SET NULL", name="fk_memories_source_msg"),
+        nullable=True,
+        index=True,
+    )
+    metadata_json: Mapped[dict[str, Any]] = mapped_column(
+        JSON,
+        nullable=False,
+        default=dict,
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=utc_now,
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=utc_now,
+    )
+    last_accessed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+    expires_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+        index=True,
+    )
+    deleted_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+
+    versions: Mapped[list[MemoryVersionORM]] = relationship(
+        back_populates="memory",
+        cascade="all, delete-orphan",
+        order_by="MemoryVersionORM.version.asc()",
+    )
+
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["project_id", "workspace_id"],
+            ["projects.id", "projects.workspace_id"],
+            name="fk_memories_project_same_workspace",
+            ondelete="RESTRICT",
+        ),
+        CheckConstraint(
+            "(scope = 'global' AND workspace_id IS NULL AND project_id IS NULL AND conversation_id IS NULL) OR "
+            "(scope = 'workspace' AND workspace_id IS NOT NULL AND project_id IS NULL AND conversation_id IS NULL) OR "
+            "(scope = 'project' AND workspace_id IS NOT NULL AND project_id IS NOT NULL AND conversation_id IS NULL) OR "
+            "(scope = 'conversation' AND workspace_id IS NOT NULL AND conversation_id IS NOT NULL)",
+            name="ck_memories_scope_targets",
+        ),
+        Index(
+            "ix_memories_retrieval",
+            "status",
+            "scope",
+            "workspace_id",
+            "project_id",
+            "conversation_id",
+            "expires_at",
+        ),
+        Index(
+            "ix_memories_canonical_active",
+            "scope",
+            "workspace_id",
+            "project_id",
+            "conversation_id",
+            "canonical_key",
+            "status",
+        ),
+    )
+
+
+class MemoryVersionORM(Base):
+    """Immutable provenance & revision history record for a persistent memory."""
+
+    __tablename__ = "memory_versions"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    memory_id: Mapped[str] = mapped_column(
+        String(64),
+        ForeignKey("memories.id", ondelete="CASCADE", name="fk_memory_versions_memory_id"),
+        nullable=False,
+        index=True,
+    )
+    version: Mapped[int] = mapped_column(Integer, nullable=False)
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+    category: Mapped[str] = mapped_column(String(32), nullable=False)
+    confidence: Mapped[float] = mapped_column(Float, nullable=False)
+    change_reason: Mapped[str] = mapped_column(String(64), nullable=False)
+    source_conversation_id: Mapped[str | None] = mapped_column(
+        String(64),
+        ForeignKey("conversations.id", ondelete="SET NULL", name="fk_memory_versions_source_conv"),
+        nullable=True,
+    )
+    source_message_id: Mapped[str | None] = mapped_column(
+        String(64),
+        ForeignKey("messages.id", ondelete="SET NULL", name="fk_memory_versions_source_msg"),
+        nullable=True,
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=utc_now,
+    )
+
+    memory: Mapped[MemoryORM] = relationship(back_populates="versions")
+
+    __table_args__ = (
+        UniqueConstraint(
+            "memory_id",
+            "version",
+            name="uq_memory_versions_memory_version",
+        ),
+    )
+
+
+class MemoryExtractionRunORM(Base):
+    """Idempotency ledger for post-turn memory extraction executions."""
+
+    __tablename__ = "memory_extraction_runs"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    conversation_id: Mapped[str] = mapped_column(
+        String(64),
+        ForeignKey("conversations.id", ondelete="CASCADE", name="fk_mem_ext_runs_conv"),
+        nullable=False,
+        index=True,
+    )
+    user_message_id: Mapped[str | None] = mapped_column(
+        String(64),
+        ForeignKey("messages.id", ondelete="SET NULL", name="fk_mem_ext_runs_user_msg"),
+        nullable=True,
+    )
+    assistant_message_id: Mapped[str | None] = mapped_column(
+        String(64),
+        ForeignKey("messages.id", ondelete="SET NULL", name="fk_mem_ext_runs_asst_msg"),
+        nullable=True,
+        index=True,
+    )
+    extractor_mode: Mapped[str] = mapped_column(String(32), nullable=False)
+    status: Mapped[str] = mapped_column(String(32), nullable=False)
+    memories_created: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    memories_updated: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    memories_superseded: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    memories_deduplicated: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    error_category: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=utc_now,
+    )
+
+    __table_args__ = (
+        UniqueConstraint(
+            "assistant_message_id",
+            "extractor_mode",
+            name="uq_memory_extraction_runs_msg_mode",
         ),
     )

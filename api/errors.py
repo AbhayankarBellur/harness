@@ -28,6 +28,12 @@ from gateway import (
     RoutingError,
     redact_gateway_secrets,
 )
+from memory import (
+    MemoryDeletedError,
+    MemoryNotFoundError,
+    MemoryScopeError,
+    MemorySupersededError,
+)
 
 from .schemas import ErrorDetail, ErrorResponse
 
@@ -203,6 +209,64 @@ def map_exception_to_http(
                     category="conflict",
                     message=redact_gateway_secrets(str(exc)),
                     details=details,
+                ),
+            ),
+        )
+
+    if isinstance(exc, MemoryNotFoundError):
+        return (
+            status.HTTP_404_NOT_FOUND,
+            ErrorResponse(
+                request_id=request_id,
+                error=ErrorDetail(
+                    code="memory_not_found",
+                    category="not_found",
+                    message=redact_gateway_secrets(str(exc)),
+                    details={"memory_id": exc.memory_id},
+                ),
+            ),
+        )
+
+    if isinstance(exc, MemoryDeletedError):
+        return (
+            status.HTTP_409_CONFLICT,
+            ErrorResponse(
+                request_id=request_id,
+                error=ErrorDetail(
+                    code="memory_deleted",
+                    category="conflict",
+                    message=redact_gateway_secrets(str(exc)),
+                    details={"memory_id": exc.memory_id},
+                ),
+            ),
+        )
+
+    if isinstance(exc, MemorySupersededError):
+        return (
+            status.HTTP_409_CONFLICT,
+            ErrorResponse(
+                request_id=request_id,
+                error=ErrorDetail(
+                    code="memory_superseded",
+                    category="conflict",
+                    message=redact_gateway_secrets(str(exc)),
+                    details={
+                        "memory_id": exc.memory_id,
+                        "superseded_by_id": exc.superseded_by_id,
+                    },
+                ),
+            ),
+        )
+
+    if isinstance(exc, MemoryScopeError):
+        return (
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            ErrorResponse(
+                request_id=request_id,
+                error=ErrorDetail(
+                    code="invalid_memory_scope",
+                    category="validation",
+                    message=redact_gateway_secrets(str(exc)),
                 ),
             ),
         )

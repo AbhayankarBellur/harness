@@ -30,6 +30,13 @@ from db import (
     WorkspaceNotFoundError,
 )
 from gateway import GatewayError, ModelGateway, redact_gateway_secrets
+from memory import (
+    MemoryDeletedError,
+    MemoryEngine,
+    MemoryNotFoundError,
+    MemoryScopeError,
+    MemorySupersededError,
+)
 
 from .config import APISettings, load_api_settings
 from .errors import (
@@ -68,6 +75,7 @@ def create_app(
     gateway: ModelGateway | None = None,
     repository: ConversationRepository | None = None,
     context_manager: ContextManager | None = None,
+    memory_engine: MemoryEngine | None = None,
 ) -> FastAPI:
     """Create and configure the Harness Lab FastAPI application."""
     resolved_settings = settings or load_api_settings(dotenv_path=REPO_ROOT / ".env")
@@ -78,6 +86,7 @@ def create_app(
         gateway=gateway,
         repository=repository,
         context_manager=context_manager,
+        memory_engine=memory_engine,
     )
 
     @asynccontextmanager
@@ -197,6 +206,10 @@ def create_app(
         ProjectArchivedError,
         ProjectConflictError,
         CrossWorkspaceAssociationError,
+        MemoryNotFoundError,
+        MemoryDeletedError,
+        MemorySupersededError,
+        MemoryScopeError,
         ContextLimitExceededError,
         ContextBudgetError,
         GatewayError,

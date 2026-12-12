@@ -6,6 +6,7 @@ import asyncio
 import json
 import logging
 import time
+from collections.abc import Sequence
 from typing import Any
 
 from fastapi import status
@@ -16,6 +17,7 @@ from context import (
     ContextAssembly,
     ContextBudgetConfig,
     ContextManager,
+    ContextMemoryItem,
     ContextMessage,
 )
 from db import (
@@ -41,6 +43,16 @@ from gateway import (
     TaskRequirements,
     redact_gateway_secrets,
 )
+from memory import (
+    MemoryDTO,
+    MemoryEngine,
+    MemoryNotFoundError,
+    MemoryProvenanceDTO,
+    MemoryRepository,
+    MemoryRetriever,
+    MemoryVersionDTO,
+    ModelAssistedMemoryExtractor,
+)
 from runtime import deep_agents as deep_agents_runtime
 
 from .config import APISettings
@@ -56,9 +68,14 @@ from .schemas import (
     ConversationListResponse,
     ConversationResponse,
     CreateConversationRequest,
+    CreateMemoryRequest,
     CreateProjectRequest,
     CreateWorkspaceRequest,
     HealthResponse,
+    MemoryListResponse,
+    MemoryProvenanceResponse,
+    MemoryResponse,
+    MemoryVersionItem,
     MessageItem,
     MessageListResponse,
     ProjectDetailResponse,
@@ -67,6 +84,7 @@ from .schemas import (
     ReadinessResponse,
     SendMessageRequest,
     SendMessageResponse,
+    UpdateMemoryRequest,
     UpdateProjectRequest,
     WorkspaceDetailResponse,
     WorkspaceListResponse,
@@ -192,6 +210,48 @@ def _to_message_item(dto: MessageDTO) -> MessageItem:
     )
 
 
+def _to_memory_response(dto: MemoryDTO) -> MemoryResponse:
+    return MemoryResponse(
+        id=dto.id,
+        category=dto.category,  # type: ignore[arg-type]
+        scope=dto.scope,  # type: ignore[arg-type]
+        workspace_id=dto.workspace_id,
+        project_id=dto.project_id,
+        conversation_id=dto.conversation_id,
+        owner_user_id=dto.owner_user_id,
+        canonical_key=dto.canonical_key,
+        content=dto.content,
+        confidence=dto.confidence,
+        status=dto.status,  # type: ignore[arg-type]
+        superseded_by_id=dto.superseded_by_id,
+        version=dto.version,
+        source_type=dto.source_type,  # type: ignore[arg-type]
+        source_conversation_id=dto.source_conversation_id,
+        source_message_id=dto.source_message_id,
+        created_at=dto.created_at,
+        updated_at=dto.updated_at,
+        last_accessed_at=dto.last_accessed_at,
+        expires_at=dto.expires_at,
+        deleted_at=dto.deleted_at,
+        metadata=_sanitize_value(dto.metadata),
+    )
+
+
+def _to_memory_version_item(dto: MemoryVersionDTO) -> MemoryVersionItem:
+    return MemoryVersionItem(
+        id=dto.id,
+        memory_id=dto.memory_id,
+        version=dto.version,
+        content=dto.content,
+        category=dto.category,
+        confidence=dto.confidence,
+        change_reason=dto.change_reason,
+        source_conversation_id=dto.source_conversation_id,
+        source_message_id=dto.source_message_id,
+        created_at=dto.created_at,
+    )
+
+
 class AgentAPIService:
     """Thin service facade separating FastAPI HTTP transport from gateway and persistence."""
 
@@ -201,16 +261,19 @@ class AgentAPIService:
         gateway: ModelGateway | None = None,
         repository: ConversationRepository | None = None,
         context_manager: ContextManager | None = None,
+        memory_engine: MemoryEngine | None = None,
     ) -> None:
         self.settings = settings
         self.gateway: ModelGateway | None = gateway
         self.repository: ConversationRepository | None = repository
+        self.memory_engine: MemoryEngine | None = memory_engine
         self.context_manager: ContextManager = context_manager or ContextManager(
             ContextBudgetConfig(
                 safety_margin_tokens=settings.context_safety_margin_tokens,
                 default_output_reserve_tokens=settings.context_output_reserve_tokens,
                 max_input_token_budget=settings.context_max_input_tokens,
                 max_history_messages=settings.context_max_history_messages,
+                max_memory_tokens=settings.memory_max_tokens,
                 estimation_mode=settings.context_estimation_mode,  # type: ignore[arg-type]
             )
         )
@@ -220,7 +283,7 @@ class AgentAPIService:
         self._logger = logging.getLogger("harness_lab.api")
 
     def startup(self) -> None:
-        """Initialize the Model Gateway and database repository."""
+        """Initialize the Model Gateway, repository, and persistent memory engine."""
         if self.gateway is None:
             budget = (
                 GenerationBudget(max_calls=self.settings.gateway_max_calls)
@@ -240,6 +303,28 @@ class AgentAPIService:
             self._owned_engine = engine
             self.repository = ConversationRepository(create_session_factory(engine))
             self.repository.ensure_default_workspace()
+
+        if self.memory_engine is None and self.repository is not None:
+            mem_repo = MemoryRepository(self.repository.session_factory)
+            retriever = MemoryRetriever(
+                mem_repo,
+                top_k=self.settings.memory_top_k,
+                min_confidence=self.settings.memory_min_confidence,
+            )
+            model_extractor = (
+                ModelAssistedMemoryExtractor(
+                    gateway=self.gateway,
+                    timeout_seconds=self.settings.memory_extraction_timeout_seconds,
+                )
+                if self.gateway is not None
+                else None
+            )
+            self.memory_engine = MemoryEngine(
+                mem_repo,
+                retriever=retriever,
+                model_extractor=model_extractor,
+                default_extraction_mode=self.settings.memory_extraction_mode,  # type: ignore[arg-type]
+            )
 
         self.initialized = True
 
@@ -439,6 +524,7 @@ class AgentAPIService:
         request_metadata: dict[str, Any],
         *,
         context_diagnostics: ContextDiagnostics | None = None,
+        memory_extraction: dict[str, Any] | None = None,
     ) -> AgentExecutionMetadata:
         agent_meta = gw_result.agent_result.metadata
         record = gw_result.record
@@ -461,6 +547,7 @@ class AgentAPIService:
             fallback_used=gw_result.decision.fallback_used,
             request_metadata=_sanitize_value(request_metadata),
             context=context_diagnostics,
+            memory_extraction=memory_extraction,
         )
 
     def _assemble_context_for_decision(
@@ -474,6 +561,8 @@ class AgentAPIService:
         request_id: str,
         workspace_id: str | None = None,
         project: ProjectDTO | None = None,
+        memories: Sequence[ContextMemoryItem] = (),
+        extra_warnings: Sequence[str] = (),
     ) -> tuple[ContextAssembly, ContextDiagnostics]:
         ctx_history = [
             ContextMessage(
@@ -497,6 +586,7 @@ class AgentAPIService:
             project_name=project.name if project is not None else None,
             project_instructions=project.instructions if project is not None else None,
             project_shared_context=project.shared_context if project is not None else None,
+            memories=memories,
         )
         obs = assembly.to_observability_dict(
             conversation_id=conversation_id,
@@ -505,7 +595,9 @@ class AgentAPIService:
             workspace_id=workspace_id,
             project_id=project.id if project is not None else None,
         )
-        # Privacy-safe context observability log (never includes message bodies or project text)
+        if extra_warnings:
+            obs["warnings"] = [*obs["warnings"], *extra_warnings]
+        # Privacy-safe context observability log (never includes message bodies, project text, or memory contents)
         self._logger.info(
             json.dumps(
                 {
@@ -515,6 +607,11 @@ class AgentAPIService:
                     "project_id": obs["project_id"],
                     "project_context_included": obs["project_context_included"],
                     "project_context_tokens": obs["project_context_tokens"],
+                    "memory_tokens": obs["memory_tokens"],
+                    "memories_retrieved": obs["memories_retrieved"],
+                    "memories_selected": obs["memories_selected"],
+                    "memories_excluded": obs["memories_excluded"],
+                    "memory_ids_used": obs["memory_ids_used"],
                     "conversation_id": conversation_id,
                     "provider": model_spec.provider,
                     "model": model_spec.model_id,
@@ -864,6 +961,157 @@ class AgentAPIService:
             offset=offset,
         )
 
+    # -----------------------------------------------------------------------
+    # P6 Persistent Memory operations
+    # -----------------------------------------------------------------------
+
+    def _require_memory_engine(self) -> MemoryEngine:
+        if not self.initialized or self.memory_engine is None:
+            raise ServiceNotReadyError(
+                "API service or MemoryEngine is not initialized."
+            )
+        return self.memory_engine
+
+    async def create_memory(self, request: CreateMemoryRequest) -> MemoryResponse:
+        engine = self._require_memory_engine()
+        dto, _ = await asyncio.to_thread(
+            engine.repository.upsert_memory,
+            category=request.category,
+            scope=request.scope,
+            workspace_id=request.workspace_id,
+            project_id=request.project_id,
+            conversation_id=request.conversation_id,
+            content=request.content,
+            canonical_key=request.canonical_key or "",
+            confidence=request.confidence,
+            source_type="manual",
+            expires_at=request.expires_at,
+            metadata=request.metadata,
+        )
+        return _to_memory_response(dto)
+
+    async def get_memory(
+        self,
+        memory_id: str,
+        *,
+        workspace_id: str | None = None,
+        project_id: str | None = None,
+        conversation_id: str | None = None,
+    ) -> MemoryResponse:
+        engine = self._require_memory_engine()
+        dto = await asyncio.to_thread(
+            engine.repository.get_memory,
+            memory_id,
+            workspace_id=workspace_id,
+            project_id=project_id,
+            conversation_id=conversation_id,
+        )
+        if dto is None:
+            raise MemoryNotFoundError(memory_id)
+        return _to_memory_response(dto)
+
+    async def list_memories(
+        self,
+        *,
+        scope: str | None = None,
+        workspace_id: str | None = None,
+        project_id: str | None = None,
+        conversation_id: str | None = None,
+        category: str | None = None,
+        status_filter: str | None = "active",
+        include_expired: bool = False,
+        query: str | None = None,
+        limit: int | None = None,
+        offset: int = 0,
+    ) -> MemoryListResponse:
+        engine = self._require_memory_engine()
+        resolved_limit = (
+            limit if limit is not None else self.settings.default_conversation_page_limit
+        )
+        items, total = await asyncio.to_thread(
+            engine.repository.list_memories,
+            scope=scope,
+            workspace_id=workspace_id,
+            project_id=project_id,
+            conversation_id=conversation_id,
+            category=category,
+            status=status_filter,
+            include_expired=include_expired,
+            query=query,
+            limit=resolved_limit,
+            offset=offset,
+        )
+        return MemoryListResponse(
+            items=[_to_memory_response(item) for item in items],
+            total=total,
+            limit=resolved_limit,
+            offset=offset,
+        )
+
+    async def update_memory(
+        self,
+        memory_id: str,
+        request: UpdateMemoryRequest,
+        *,
+        workspace_id: str | None = None,
+        project_id: str | None = None,
+        conversation_id: str | None = None,
+    ) -> MemoryResponse:
+        engine = self._require_memory_engine()
+        updates = {
+            field_name: getattr(request, field_name)
+            for field_name in request.model_fields_set
+        }
+        dto = await asyncio.to_thread(
+            engine.repository.update_memory,
+            memory_id,
+            updates=updates,
+            workspace_id=workspace_id,
+            project_id=project_id,
+            conversation_id=conversation_id,
+        )
+        return _to_memory_response(dto)
+
+    async def delete_memory(
+        self,
+        memory_id: str,
+        *,
+        workspace_id: str | None = None,
+        project_id: str | None = None,
+        conversation_id: str | None = None,
+    ) -> MemoryResponse:
+        engine = self._require_memory_engine()
+        dto = await asyncio.to_thread(
+            engine.repository.delete_memory,
+            memory_id,
+            workspace_id=workspace_id,
+            project_id=project_id,
+            conversation_id=conversation_id,
+        )
+        return _to_memory_response(dto)
+
+    async def get_memory_provenance(
+        self,
+        memory_id: str,
+        *,
+        workspace_id: str | None = None,
+        project_id: str | None = None,
+        conversation_id: str | None = None,
+    ) -> MemoryProvenanceResponse:
+        engine = self._require_memory_engine()
+        prov: MemoryProvenanceDTO = await asyncio.to_thread(
+            engine.repository.get_provenance,
+            memory_id,
+            workspace_id=workspace_id,
+            project_id=project_id,
+            conversation_id=conversation_id,
+        )
+        return MemoryProvenanceResponse(
+            memory=_to_memory_response(prov.memory),
+            versions=[_to_memory_version_item(v) for v in prov.versions],
+            superseded_memories=list(prov.superseded_memories),
+        )
+
     async def send_message(
         self,
         conversation_id: str,
@@ -896,7 +1144,14 @@ class AgentAPIService:
         timeout_s = self.settings.request_timeout_seconds
         started = time.perf_counter()
 
-        def _execute_turn() -> tuple[MessageDTO, MessageDTO, Any, int, ContextDiagnostics]:
+        def _execute_turn() -> tuple[
+            MessageDTO,
+            MessageDTO,
+            Any,
+            int,
+            ContextDiagnostics,
+            dict[str, Any] | None,
+        ]:
             with self.lock_manager.acquire(conversation_id):
                 snapshot = repo.begin_user_turn_snapshot(
                     conversation_id,
@@ -915,7 +1170,30 @@ class AgentAPIService:
                         strategy=request.strategy,
                         requirements=requirements,
                     )
-                    # Step 2: Assemble model-aware context for the selected model & snapshotted project
+                    # Step 2a: Retrieve scope-compatible persistent memories (P6)
+                    context_memories: list[ContextMemoryItem] = []
+                    retrieval_warnings: list[str] = []
+                    if request.use_memory and self.memory_engine is not None:
+                        retrieval = self.memory_engine.retrieve_for_turn(
+                            query=request.content,
+                            workspace_id=snapshot.workspace_id,
+                            project_id=project_snapshot.id if project_snapshot is not None else None,
+                            conversation_id=conversation_id,
+                        )
+                        retrieval_warnings = list(retrieval.warnings)
+                        context_memories = [
+                            ContextMemoryItem(
+                                id=item.memory.id,
+                                scope=item.memory.scope,
+                                category=item.memory.category,
+                                content=item.memory.content,
+                                confidence=item.memory.confidence,
+                                relevance_score=item.score,
+                            )
+                            for item in retrieval.selected
+                        ]
+
+                    # Step 2b: Assemble model-aware context for the selected model, project & memories
                     assembly, diagnostics = self._assemble_context_for_decision(
                         current_input=request.content,
                         history=prior_history,
@@ -925,11 +1203,13 @@ class AgentAPIService:
                         request_id=request_id,
                         workspace_id=snapshot.workspace_id,
                         project=project_snapshot,
+                        memories=context_memories,
+                        extra_warnings=retrieval_warnings,
                     )
                     history_payload = assembly.to_history_payload()
                     effective_prompt = (
                         assembly.effective_system_prompt
-                        if assembly.project_context_included
+                        if (assembly.project_context_included or assembly.memories_selected > 0)
                         else None
                     )
                     # Step 3: Execute through gateway with the exact budgeted system prompt
@@ -964,6 +1244,8 @@ class AgentAPIService:
                         "project_id": diagnostics.project_id,
                         "project_context_included": diagnostics.project_context_included,
                         "project_context_tokens": diagnostics.project_context_tokens,
+                        "memory_tokens": diagnostics.memory_tokens,
+                        "memories_selected": diagnostics.memories_selected,
                         "estimated_input_tokens": diagnostics.estimated_input_tokens,
                         "history_selected": diagnostics.history_messages_selected,
                         "history_excluded": diagnostics.history_messages_excluded,
@@ -975,12 +1257,52 @@ class AgentAPIService:
                     assistant_content=gw_result.agent_result.response,
                     assistant_metadata=assistant_meta,
                 )
+
+                # Step 4 (post-completion, non-blocking to turn success): extract durable memories
+                extraction_dict: dict[str, Any] | None = None
+                should_extract = (
+                    (self.settings.memory_extraction_mode != "off")
+                    if request.extract_memories is None
+                    else request.extract_memories
+                )
+                if should_extract and self.memory_engine is not None:
+                    prior_assistant_content = next(
+                        (
+                            msg.content
+                            for msg in reversed(prior_history)
+                            if msg.role == "assistant" and msg.status == "completed"
+                        ),
+                        "",
+                    )
+                    ext = self.memory_engine.extract_and_store_turn(
+                        workspace_id=snapshot.workspace_id,
+                        project_id=project_snapshot.id if project_snapshot is not None else None,
+                        conversation_id=conversation_id,
+                        user_message_id=completed_user.id,
+                        assistant_message_id=assistant_msg.id,
+                        user_content=request.content,
+                        assistant_content=gw_result.agent_result.response,
+                        prior_assistant_content=prior_assistant_content,
+                        tool_results=gw_result.record.tool_results,
+                    )
+                    extraction_dict = {
+                        "status": ext.status,
+                        "extractor_mode": ext.extractor_mode,
+                        "memories_created": ext.memories_created,
+                        "memories_updated": ext.memories_updated,
+                        "memories_superseded": ext.memories_superseded,
+                        "memories_deduplicated": ext.memories_deduplicated,
+                    }
+                    if ext.error_category is not None:
+                        extraction_dict["error_category"] = ext.error_category
+
                 return (
                     completed_user,
                     assistant_msg,
                     gw_result,
                     len(history_payload),
                     diagnostics,
+                    extraction_dict,
                 )
 
         try:
@@ -990,6 +1312,7 @@ class AgentAPIService:
                 gw_result,
                 history_used,
                 diagnostics,
+                extraction_dict,
             ) = await asyncio.wait_for(
                 asyncio.to_thread(_execute_turn),
                 timeout=timeout_s,
@@ -1002,6 +1325,7 @@ class AgentAPIService:
             gw_result,
             request.metadata,
             context_diagnostics=diagnostics,
+            memory_extraction=extraction_dict,
         )
 
         return SendMessageResponse(

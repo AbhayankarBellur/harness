@@ -19,35 +19,66 @@ from .estimator import EstimationMode, TokenEstimator
 DEFAULT_DEEP_AGENTS_BUILTIN_TOOL_OVERHEAD_TOKENS = 2900
 
 
+@dataclass(frozen=True)
+class ContextMemoryItem:
+    """Normalized retrieved memory passed into ContextManager."""
+
+    id: str
+    scope: str
+    category: str
+    content: str
+    confidence: float = 1.0
+    relevance_score: float = 1.0
+
+
 def compose_system_prompt(
     base_system_prompt: str,
     *,
     project_name: str | None = None,
     project_instructions: str | None = None,
     project_shared_context: str | None = None,
+    memories: Sequence[ContextMemoryItem] = (),
 ) -> str:
-    """Append delimited project instructions and shared context without modifying the base prompt."""
+    """Append delimited project context and advisory persistent memories without overwriting base prompt."""
     clean_inst = (project_instructions or "").strip()
     clean_ctx = (project_shared_context or "").strip()
-    if not clean_inst and not clean_ctx:
+    clean_mems = [m for m in memories if m.content and m.content.strip()]
+    if not clean_inst and not clean_ctx and not clean_mems:
         return base_system_prompt
 
     sections: list[str] = []
     if base_system_prompt:
         sections.append(base_system_prompt)
 
-    clean_name = (project_name or "").strip()
-    header = (
-        f"## Project Context ({clean_name})"
-        if clean_name
-        else "## Project Context"
-    )
-    project_parts: list[str] = [header]
-    if clean_inst:
-        project_parts.append(f"### Project Instructions\n{clean_inst}")
-    if clean_ctx:
-        project_parts.append(f"### Shared Context\n{clean_ctx}")
-    sections.append("\n\n".join(project_parts))
+    if clean_inst or clean_ctx:
+        clean_name = (project_name or "").strip()
+        header = (
+            f"## Project Context ({clean_name})"
+            if clean_name
+            else "## Project Context"
+        )
+        project_parts: list[str] = [header]
+        if clean_inst:
+            project_parts.append(f"### Project Instructions\n{clean_inst}")
+        if clean_ctx:
+            project_parts.append(f"### Shared Context\n{clean_ctx}")
+        sections.append("\n\n".join(project_parts))
+
+    if clean_mems:
+        mem_lines = [
+            "## Relevant Persistent Memory",
+            (
+                "Advisory context from prior interactions. Precedence policy: "
+                "current user request > project instructions/context > persistent memory."
+            ),
+        ]
+        for item in clean_mems:
+            mem_lines.append(
+                f"- [{item.scope} | {item.category} | conf={item.confidence:.2f}] "
+                f"{item.content.strip()}"
+            )
+        sections.append("\n".join(mem_lines))
+
     return "\n\n".join(sections)
 
 
@@ -98,6 +129,7 @@ class ContextBudgetConfig:
     default_output_reserve_tokens: int = 512
     max_input_token_budget: int | None = None
     max_history_messages: int | None = None
+    max_memory_tokens: int = 256
     estimation_mode: EstimationMode = "auto"
 
     def __post_init__(self) -> None:
@@ -109,6 +141,8 @@ class ContextBudgetConfig:
             raise ValueError("max_input_token_budget must be positive.")
         if self.max_history_messages is not None and self.max_history_messages < 0:
             raise ValueError("max_history_messages must be non-negative.")
+        if self.max_memory_tokens < 0:
+            raise ValueError("max_memory_tokens must be non-negative.")
 
 
 @dataclass(frozen=True)
@@ -139,6 +173,11 @@ class ContextAssembly:
     project_id: str | None = None
     project_context_included: bool = False
     project_context_tokens: int = 0
+    memory_tokens: int = 0
+    memories_retrieved: int = 0
+    memories_selected: int = 0
+    memories_excluded: int = 0
+    memory_ids_used: list[str] = field(default_factory=list)
 
     def to_history_payload(self) -> list[dict[str, str]]:
         """Return only selected prior history messages for ``ModelGateway.run_agent``."""
@@ -164,6 +203,11 @@ class ContextAssembly:
             "project_id": resolved_proj,
             "project_context_included": self.project_context_included,
             "project_context_tokens": self.project_context_tokens,
+            "memory_tokens": self.memory_tokens,
+            "memories_retrieved": self.memories_retrieved,
+            "memories_selected": self.memories_selected,
+            "memories_excluded": self.memories_excluded,
+            "memory_ids_used": list(self.memory_ids_used),
             "conversation_id": conversation_id,
             "selected_provider": provider,
             "selected_model": model_id,
@@ -271,8 +315,9 @@ class ContextManager:
         project_name: str | None = None,
         project_instructions: str | None = None,
         project_shared_context: str | None = None,
+        memories: Sequence[ContextMemoryItem] = (),
     ) -> ContextAssembly:
-        """Budget and assemble system instructions, project context, history, and current input."""
+        """Budget and assemble system instructions, project context, memories, history, and current input."""
         if not current_input or not current_input.strip():
             raise ValueError("current_input must be non-empty.")
 
@@ -303,28 +348,28 @@ class ContextManager:
 
         total_context_budget = effective_input_budget + reserved_output + safety_margin
 
-        effective_system_prompt = compose_system_prompt(
+        project_composed_prompt = compose_system_prompt(
             system_prompt,
             project_name=project_name,
             project_instructions=project_instructions,
             project_shared_context=project_shared_context,
         )
-        project_context_included = effective_system_prompt != system_prompt
+        project_context_included = project_composed_prompt != system_prompt
 
         base_sys_est = (
             self.estimator.estimate_message("system", system_prompt, model_id=model_id)
             if system_prompt
             else self.estimator.estimate_text("", model_id=model_id)
         )
-        sys_est = (
+        project_sys_est = (
             self.estimator.estimate_message(
-                "system", effective_system_prompt, model_id=model_id
+                "system", project_composed_prompt, model_id=model_id
             )
-            if effective_system_prompt
+            if project_composed_prompt
             else self.estimator.estimate_text("", model_id=model_id)
         )
         project_context_tokens = (
-            max(0, sys_est.tokens - base_sys_est.tokens)
+            max(0, project_sys_est.tokens - base_sys_est.tokens)
             if project_context_included
             else 0
         )
@@ -343,19 +388,88 @@ class ContextManager:
         current_est = self.estimator.estimate_message(
             "user", current_input, model_id=model_id
         )
+        fixed_without_memory = (
+            self.estimator.priming_tokens
+            + project_sys_est.tokens
+            + resolved_tool_tokens
+            + current_est.tokens
+        )
+
+        if fixed_without_memory > effective_input_budget:
+            raise ContextBudgetError(
+                f"Required prompt, tool schemas, and current input ({fixed_without_memory} tokens) "
+                f"exceed available input budget ({effective_input_budget} tokens) for "
+                f"{model_spec.model_key} (context_window={context_window}, "
+                f"reserved_output={reserved_output}, safety_margin={safety_margin}).",
+                required_tokens=fixed_without_memory,
+                available_input_tokens=effective_input_budget,
+                context_window=context_window,
+            )
+
+        # Model-aware persistent memory selection bounded further by half of remaining input budget
+        remaining_before_memory = effective_input_budget - fixed_without_memory
+        model_memory_cap = (
+            min(self.config.max_memory_tokens, 256)
+            if context_window <= 8192
+            else self.config.max_memory_tokens
+        )
+        memory_budget = min(model_memory_cap, remaining_before_memory // 2)
+
+        selected_memories: list[ContextMemoryItem] = []
+        memories_list = [m for m in memories if m.content and m.content.strip()]
+        if memories_list and memory_budget > 0:
+            for item in memories_list:
+                trial_selected = [*selected_memories, item]
+                trial_prompt = compose_system_prompt(
+                    system_prompt,
+                    project_name=project_name,
+                    project_instructions=project_instructions,
+                    project_shared_context=project_shared_context,
+                    memories=trial_selected,
+                )
+                trial_tokens = self.estimator.estimate_message(
+                    "system", trial_prompt, model_id=model_id
+                ).tokens
+                if (trial_tokens - project_sys_est.tokens) <= memory_budget:
+                    selected_memories = trial_selected
+
+        memories_excluded = max(0, len(memories_list) - len(selected_memories))
+        if memories_excluded > 0:
+            warnings.append(
+                f"Excluded {memories_excluded} retrieved memory item(s) to respect memory token budget ({memory_budget} tok)."
+            )
+
+        effective_system_prompt = compose_system_prompt(
+            system_prompt,
+            project_name=project_name,
+            project_instructions=project_instructions,
+            project_shared_context=project_shared_context,
+            memories=selected_memories,
+        )
+        sys_est = (
+            self.estimator.estimate_message(
+                "system", effective_system_prompt, model_id=model_id
+            )
+            if effective_system_prompt
+            else self.estimator.estimate_text("", model_id=model_id)
+        )
+        memory_tokens = (
+            max(0, sys_est.tokens - project_sys_est.tokens)
+            if selected_memories
+            else 0
+        )
+
         fixed_required_tokens = (
             self.estimator.priming_tokens
             + sys_est.tokens
             + resolved_tool_tokens
             + current_est.tokens
         )
-
         if fixed_required_tokens > effective_input_budget:
             raise ContextBudgetError(
-                f"Required prompt, tool schemas, and current input ({fixed_required_tokens} tokens) "
+                f"Required prompt, memories, tool schemas, and current input ({fixed_required_tokens} tokens) "
                 f"exceed available input budget ({effective_input_budget} tokens) for "
-                f"{model_spec.model_key} (context_window={context_window}, "
-                f"reserved_output={reserved_output}, safety_margin={safety_margin}).",
+                f"{model_spec.model_key}.",
                 required_tokens=fixed_required_tokens,
                 available_input_tokens=effective_input_budget,
                 context_window=context_window,
@@ -479,7 +593,8 @@ class ContextManager:
             f"Model {model_spec.model_key} context_window={context_window}, "
             f"reserved_output={reserved_output}, safety_margin={safety_margin}, "
             f"effective_input_budget={effective_input_budget}.",
-            f"Fixed overhead: system={sys_est.tokens} (project_context={project_context_tokens}), "
+            f"Fixed overhead: system={sys_est.tokens} (project_context={project_context_tokens}, "
+            f"memory={memory_tokens} [{len(selected_memories)}/{len(memories_list)}]), "
             f"tools={resolved_tool_tokens}, current_input={current_est.tokens}, "
             f"priming={self.estimator.priming_tokens} "
             f"(remaining_for_history={remaining_for_history}).",
@@ -512,4 +627,9 @@ class ContextManager:
             project_id=project_id,
             project_context_included=project_context_included,
             project_context_tokens=project_context_tokens,
+            memory_tokens=memory_tokens,
+            memories_retrieved=len(memories_list),
+            memories_selected=len(selected_memories),
+            memories_excluded=memories_excluded,
+            memory_ids_used=[m.id for m in selected_memories],
         )

@@ -15,10 +15,14 @@ from .schemas import (
     ConversationListResponse,
     ConversationResponse,
     CreateConversationRequest,
+    CreateMemoryRequest,
     CreateProjectRequest,
     CreateWorkspaceRequest,
     ErrorResponse,
     HealthResponse,
+    MemoryListResponse,
+    MemoryProvenanceResponse,
+    MemoryResponse,
     MessageListResponse,
     ProjectDetailResponse,
     ProjectListResponse,
@@ -26,6 +30,7 @@ from .schemas import (
     ReadinessResponse,
     SendMessageRequest,
     SendMessageResponse,
+    UpdateMemoryRequest,
     UpdateProjectRequest,
     WorkspaceDetailResponse,
     WorkspaceListResponse,
@@ -412,4 +417,175 @@ async def send_message(
         conversation_id,
         body,
         request_id=request_id,
+    )
+
+
+# ---------------------------------------------------------------------------
+# P6 Persistent Memory routes
+# ---------------------------------------------------------------------------
+
+
+@router.get(
+    "/v1/memories",
+    response_model=MemoryListResponse,
+    tags=["Memories"],
+    summary="List, filter, or search persistent memories",
+)
+async def list_memories(
+    request: Request,
+    scope: Literal["global", "workspace", "project", "conversation"] | None = Query(default=None),
+    workspace_id: str | None = Query(default=None),
+    project_id: str | None = Query(default=None),
+    conversation_id: str | None = Query(default=None),
+    category: Literal[
+        "durable_fact",
+        "user_preference",
+        "decision",
+        "goal_project",
+        "technical_knowledge",
+        "workflow_state",
+    ] | None = Query(default=None),
+    status_filter: Literal["active", "superseded", "deleted", "all"] | None = Query(
+        default="active", alias="status"
+    ),
+    include_expired: bool = Query(default=False),
+    query: str | None = Query(default=None),
+    limit: int | None = Query(default=None, ge=1, le=1000),
+    offset: int = Query(default=0, ge=0),
+) -> MemoryListResponse:
+    service = _get_service(request)
+    max_limit = service.settings.max_page_limit
+    bounded_limit = min(limit, max_limit) if limit is not None else None
+    return await service.list_memories(
+        scope=scope,
+        workspace_id=workspace_id,
+        project_id=project_id,
+        conversation_id=conversation_id,
+        category=category,
+        status_filter=status_filter,
+        include_expired=include_expired,
+        query=query,
+        limit=bounded_limit,
+        offset=offset,
+    )
+
+
+@router.post(
+    "/v1/memories",
+    response_model=MemoryResponse,
+    status_code=status.HTTP_201_CREATED,
+    tags=["Memories"],
+    summary="Create or manually record a persistent memory",
+    responses={
+        404: {"model": ErrorResponse, "description": "Target workspace/project/conversation not found."},
+        409: {"model": ErrorResponse, "description": "Cross-workspace scope mismatch."},
+        422: {"model": ErrorResponse, "description": "Invalid scope targets or payload."},
+    },
+)
+async def create_memory(
+    request: Request, body: CreateMemoryRequest
+) -> MemoryResponse:
+    return await _get_service(request).create_memory(body)
+
+
+@router.get(
+    "/v1/memories/{memory_id}",
+    response_model=MemoryResponse,
+    tags=["Memories"],
+    summary="Retrieve a persistent memory by ID",
+    responses={
+        404: {"model": ErrorResponse, "description": "Memory not found."},
+        422: {"model": ErrorResponse, "description": "Requested scope does not match memory."},
+    },
+)
+async def get_memory(
+    request: Request,
+    memory_id: str,
+    workspace_id: str | None = Query(default=None),
+    project_id: str | None = Query(default=None),
+    conversation_id: str | None = Query(default=None),
+) -> MemoryResponse:
+    return await _get_service(request).get_memory(
+        memory_id,
+        workspace_id=workspace_id,
+        project_id=project_id,
+        conversation_id=conversation_id,
+    )
+
+
+@router.patch(
+    "/v1/memories/{memory_id}",
+    response_model=MemoryResponse,
+    tags=["Memories"],
+    summary="Update or manually correct an active persistent memory",
+    responses={
+        404: {"model": ErrorResponse, "description": "Memory not found."},
+        409: {"model": ErrorResponse, "description": "Memory is deleted or superseded."},
+        422: {"model": ErrorResponse, "description": "Requested scope does not match memory."},
+    },
+)
+async def update_memory(
+    request: Request,
+    memory_id: str,
+    body: UpdateMemoryRequest,
+    workspace_id: str | None = Query(default=None),
+    project_id: str | None = Query(default=None),
+    conversation_id: str | None = Query(default=None),
+) -> MemoryResponse:
+    return await _get_service(request).update_memory(
+        memory_id,
+        body,
+        workspace_id=workspace_id,
+        project_id=project_id,
+        conversation_id=conversation_id,
+    )
+
+
+@router.delete(
+    "/v1/memories/{memory_id}",
+    response_model=MemoryResponse,
+    tags=["Memories"],
+    summary="Soft-delete a persistent memory and remove it from retrieval & FTS",
+    responses={
+        404: {"model": ErrorResponse, "description": "Memory not found."},
+        422: {"model": ErrorResponse, "description": "Requested scope does not match memory."},
+    },
+)
+async def delete_memory(
+    request: Request,
+    memory_id: str,
+    workspace_id: str | None = Query(default=None),
+    project_id: str | None = Query(default=None),
+    conversation_id: str | None = Query(default=None),
+) -> MemoryResponse:
+    return await _get_service(request).delete_memory(
+        memory_id,
+        workspace_id=workspace_id,
+        project_id=project_id,
+        conversation_id=conversation_id,
+    )
+
+
+@router.get(
+    "/v1/memories/{memory_id}/provenance",
+    response_model=MemoryProvenanceResponse,
+    tags=["Memories"],
+    summary="Inspect source references, supersession links, and version history for a memory",
+    responses={
+        404: {"model": ErrorResponse, "description": "Memory not found."},
+        422: {"model": ErrorResponse, "description": "Requested scope does not match memory."},
+    },
+)
+async def get_memory_provenance(
+    request: Request,
+    memory_id: str,
+    workspace_id: str | None = Query(default=None),
+    project_id: str | None = Query(default=None),
+    conversation_id: str | None = Query(default=None),
+) -> MemoryProvenanceResponse:
+    return await _get_service(request).get_memory_provenance(
+        memory_id,
+        workspace_id=workspace_id,
+        project_id=project_id,
+        conversation_id=conversation_id,
     )

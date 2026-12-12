@@ -157,6 +157,11 @@ class ContextDiagnostics(BaseModel):
     project_id: str | None = None
     project_context_included: bool = False
     project_context_tokens: int = 0
+    memory_tokens: int = 0
+    memories_retrieved: int = 0
+    memories_selected: int = 0
+    memories_excluded: int = 0
+    memory_ids_used: list[str] = Field(default_factory=list)
     conversation_id: str | None = None
     selected_provider: str | None = None
     selected_model: str | None = None
@@ -192,6 +197,7 @@ class AgentExecutionMetadata(BaseModel):
     fallback_used: bool = False
     request_metadata: dict[str, Any] = Field(default_factory=dict)
     context: ContextDiagnostics | None = None
+    memory_extraction: dict[str, Any] | None = None
 
 
 class AgentRunResponse(BaseModel):
@@ -406,6 +412,14 @@ class SendMessageRequest(BaseModel):
     model: str | None = Field(default=None, min_length=1, max_length=256)
     requires_tools: bool | None = None
     max_output_tokens: int | None = Field(default=None, ge=1, le=16384)
+    use_memory: bool = Field(
+        default=True,
+        description="Whether to retrieve and inject eligible persistent memories into turn context.",
+    )
+    extract_memories: bool | None = Field(
+        default=None,
+        description="Optional per-turn override enabling/disabling post-turn memory extraction.",
+    )
     metadata: dict[str, Any] = Field(default_factory=dict)
 
     @field_validator("content")
@@ -634,3 +648,135 @@ class AssignConversationProjectRequest(BaseModel):
         if not stripped:
             raise ValueError("project_id must not be empty or whitespace only.")
         return stripped
+
+
+# ---------------------------------------------------------------------------
+# P6 Persistent Memory schemas
+# ---------------------------------------------------------------------------
+
+MemoryCategoryLiteral = Literal[
+    "durable_fact",
+    "user_preference",
+    "decision",
+    "goal_project",
+    "technical_knowledge",
+    "workflow_state",
+]
+MemoryScopeLiteral = Literal["global", "workspace", "project", "conversation"]
+
+
+class CreateMemoryRequest(BaseModel):
+    """Request payload for ``POST /v1/memories``."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    category: MemoryCategoryLiteral
+    scope: MemoryScopeLiteral
+    workspace_id: str | None = Field(default=None, min_length=1, max_length=64)
+    project_id: str | None = Field(default=None, min_length=1, max_length=64)
+    conversation_id: str | None = Field(default=None, min_length=1, max_length=64)
+    content: str = Field(..., min_length=1, max_length=4000)
+    canonical_key: str | None = Field(default=None, min_length=1, max_length=120)
+    confidence: float = Field(default=1.0, ge=0.0, le=1.0)
+    expires_at: datetime | None = None
+    metadata: dict[str, Any] = Field(default_factory=dict)
+
+    @field_validator("content")
+    @classmethod
+    def _validate_memory_content(cls, value: str) -> str:
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("content must not be empty or whitespace only.")
+        return stripped
+
+
+class UpdateMemoryRequest(BaseModel):
+    """Manual correction payload for ``PATCH /v1/memories/{memory_id}``."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    content: str | None = Field(default=None, min_length=1, max_length=4000)
+    category: MemoryCategoryLiteral | None = None
+    canonical_key: str | None = Field(default=None, min_length=1, max_length=120)
+    confidence: float | None = Field(default=None, ge=0.0, le=1.0)
+    expires_at: datetime | None = None
+    metadata: dict[str, Any] | None = None
+
+    @field_validator("content")
+    @classmethod
+    def _validate_content_patch(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("content must not be empty or whitespace only.")
+        return stripped
+
+    @model_validator(mode="after")
+    def _validate_non_empty_patch(self) -> UpdateMemoryRequest:
+        if not self.model_fields_set:
+            raise ValueError("At least one updatable field must be provided.")
+        if "content" in self.model_fields_set and self.content is None:
+            raise ValueError("content cannot be set to null.")
+        if "category" in self.model_fields_set and self.category is None:
+            raise ValueError("category cannot be set to null.")
+        return self
+
+
+class MemoryResponse(BaseModel):
+    """Persistent memory resource payload."""
+
+    id: str
+    category: MemoryCategoryLiteral
+    scope: MemoryScopeLiteral
+    workspace_id: str | None = None
+    project_id: str | None = None
+    conversation_id: str | None = None
+    owner_user_id: str | None = None
+    canonical_key: str
+    content: str
+    confidence: float
+    status: Literal["active", "superseded", "deleted"]
+    superseded_by_id: str | None = None
+    version: int
+    source_type: Literal["deterministic", "model_extracted", "manual"]
+    source_conversation_id: str | None = None
+    source_message_id: str | None = None
+    created_at: datetime
+    updated_at: datetime
+    last_accessed_at: datetime | None = None
+    expires_at: datetime | None = None
+    deleted_at: datetime | None = None
+    metadata: dict[str, Any] = Field(default_factory=dict)
+
+
+class MemoryListResponse(BaseModel):
+    """Paginated memory search / list response."""
+
+    items: list[MemoryResponse]
+    total: int
+    limit: int
+    offset: int
+
+
+class MemoryVersionItem(BaseModel):
+    """Historical snapshot of a memory's revision."""
+
+    id: str
+    memory_id: str
+    version: int
+    content: str
+    category: str
+    confidence: float
+    change_reason: str
+    source_conversation_id: str | None = None
+    source_message_id: str | None = None
+    created_at: datetime
+
+
+class MemoryProvenanceResponse(BaseModel):
+    """Memory detail with complete revision lineage and supersession links."""
+
+    memory: MemoryResponse
+    versions: list[MemoryVersionItem]
+    superseded_memories: list[str] = Field(default_factory=list)

@@ -26,9 +26,15 @@ DEFAULT_MAX_PAGE_LIMIT = 200
 DEFAULT_CONTEXT_SAFETY_MARGIN = 256
 DEFAULT_CONTEXT_OUTPUT_RESERVE = 512
 DEFAULT_CONTEXT_ESTIMATION_MODE = "auto"
+DEFAULT_MEMORY_EXTRACTION_MODE = "deterministic"
+DEFAULT_MEMORY_EXTRACTION_TIMEOUT_SECONDS = 10.0
+DEFAULT_MEMORY_MAX_TOKENS = 256
+DEFAULT_MEMORY_TOP_K = 6
+DEFAULT_MEMORY_MIN_CONFIDENCE = 0.65
 
 _VALID_LOG_LEVELS = frozenset({"CRITICAL", "ERROR", "WARNING", "INFO", "DEBUG"})
 _VALID_ESTIMATION_MODES = frozenset({"auto", "tiktoken", "heuristic"})
+_VALID_MEMORY_EXTRACTION_MODES = frozenset({"deterministic", "hybrid", "model", "off"})
 
 
 @dataclass(frozen=True)
@@ -56,6 +62,11 @@ class APISettings:
     context_max_input_tokens: int | None = None
     context_max_history_messages: int | None = None
     context_estimation_mode: str = DEFAULT_CONTEXT_ESTIMATION_MODE
+    memory_extraction_mode: str = DEFAULT_MEMORY_EXTRACTION_MODE
+    memory_extraction_timeout_seconds: float = DEFAULT_MEMORY_EXTRACTION_TIMEOUT_SECONDS
+    memory_max_tokens: int = DEFAULT_MEMORY_MAX_TOKENS
+    memory_top_k: int = DEFAULT_MEMORY_TOP_K
+    memory_min_confidence: float = DEFAULT_MEMORY_MIN_CONFIDENCE
     dotenv_path: Path | None = None
 
 
@@ -240,6 +251,48 @@ def load_api_settings(
             f"{sorted(_VALID_ESTIMATION_MODES)}, got {est_mode!r}"
         )
 
+    mem_mode = (
+        env.get("HARNESS_MEMORY_EXTRACTION_MODE", "").strip().lower()
+        or DEFAULT_MEMORY_EXTRACTION_MODE
+    )
+    if mem_mode not in _VALID_MEMORY_EXTRACTION_MODES:
+        raise ValueError(
+            f"HARNESS_MEMORY_EXTRACTION_MODE must be one of "
+            f"{sorted(_VALID_MEMORY_EXTRACTION_MODES)}, got {mem_mode!r}"
+        )
+
+    raw_mem_timeout = env.get("HARNESS_MEMORY_EXTRACTION_TIMEOUT", "").strip()
+    mem_timeout = (
+        _parse_positive_float(raw_mem_timeout, "HARNESS_MEMORY_EXTRACTION_TIMEOUT")
+        if raw_mem_timeout
+        else DEFAULT_MEMORY_EXTRACTION_TIMEOUT_SECONDS
+    )
+
+    raw_mem_tokens = env.get("HARNESS_MEMORY_MAX_TOKENS", "").strip()
+    mem_max_tokens = (
+        _parse_int(raw_mem_tokens, "HARNESS_MEMORY_MAX_TOKENS", minimum=0, maximum=100_000)
+        if raw_mem_tokens
+        else DEFAULT_MEMORY_MAX_TOKENS
+    )
+
+    raw_mem_topk = env.get("HARNESS_MEMORY_TOP_K", "").strip()
+    mem_top_k = (
+        _parse_int(raw_mem_topk, "HARNESS_MEMORY_TOP_K", minimum=0, maximum=100)
+        if raw_mem_topk
+        else DEFAULT_MEMORY_TOP_K
+    )
+
+    raw_mem_conf = env.get("HARNESS_MEMORY_MIN_CONFIDENCE", "").strip()
+    mem_min_conf = (
+        _parse_positive_float(raw_mem_conf, "HARNESS_MEMORY_MIN_CONFIDENCE")
+        if raw_mem_conf
+        else DEFAULT_MEMORY_MIN_CONFIDENCE
+    )
+    if mem_min_conf > 1.0:
+        raise ValueError(
+            f"HARNESS_MEMORY_MIN_CONFIDENCE must be <= 1.0, got {mem_min_conf}"
+        )
+
     return APISettings(
         app_name=app_name,
         api_version=api_version,
@@ -262,5 +315,10 @@ def load_api_settings(
         context_max_input_tokens=max_input_tokens,
         context_max_history_messages=ctx_max_hist,
         context_estimation_mode=est_mode,
+        memory_extraction_mode=mem_mode,
+        memory_extraction_timeout_seconds=mem_timeout,
+        memory_max_tokens=mem_max_tokens,
+        memory_top_k=mem_top_k,
+        memory_min_confidence=mem_min_conf,
         dotenv_path=resolved_dotenv,
     )
